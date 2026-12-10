@@ -24,7 +24,23 @@ export interface LiveParticipantsResponse {
   viewerCount?: number;
 }
 
+const isJoinedParticipant = (item?: ParticipantItem): boolean =>
+  String(item?.status || "").toUpperCase() === "JOINED";
+
 export async function fetchLiveParticipants(liveId: string): Promise<LiveParticipantsResponse> {
   const response = await axiosInstance.get(`/lives/${liveId}/participants`);
-  return response.data?.data || {};
+  const data: LiveParticipantsResponse = response.data?.data || {};
+
+  return {
+    ...data,
+    coHosts: Array.isArray(data.coHosts)
+      ? data.coHosts.filter(isJoinedParticipant)
+      : data.coHosts,
+    viewers: Array.isArray(data.viewers)
+      ? data.viewers.filter(isJoinedParticipant)
+      : data.viewers,
+    participants: Array.isArray(data.participants)
+      ? data.participants.filter(isJoinedParticipant)
+      : data.participants,
+  };
 }

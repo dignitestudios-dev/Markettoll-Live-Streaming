@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { IoClose, IoSearchOutline, IoCheckmark } from "react-icons/io5";
 import { FaStar } from "react-icons/fa";
 import { toast } from "react-toastify";
@@ -13,6 +13,8 @@ import queryClient from "@/lib/query-client";
 interface CohostProductSelectModalProps {
   isOpen: boolean;
   liveId: string;
+  existingProductIds?: string[];
+  mode?: "initial" | "add-more";
   onClose: () => void;
   onSuccess?: (productIds: string[], products?: any[]) => void;
 }
@@ -20,6 +22,8 @@ interface CohostProductSelectModalProps {
 export default function CohostProductSelectModal({
   isOpen,
   liveId,
+  existingProductIds = [],
+  mode = "initial",
   onClose,
   onSuccess,
 }: CohostProductSelectModalProps) {
@@ -31,6 +35,19 @@ export default function CohostProductSelectModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const { data: apiProducts, isLoading } = useSellerProductsQuery(userId);
+
+  const existingProductIdSet = useMemo(
+    () => new Set(existingProductIds.map((id) => String(id))),
+    [existingProductIds]
+  );
+
+  // Reset local selection and search whenever the modal opens
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedProductIds([]);
+      setSearchQuery("");
+    }
+  }, [isOpen]);
 
   const displayProducts = useMemo(() => {
     return apiProducts || [];
@@ -49,6 +66,9 @@ export default function CohostProductSelectModal({
   if (!isOpen) return null;
 
   const handleToggleProduct = (id: string) => {
+    if (existingProductIdSet.has(String(id))) {
+      return;
+    }
     if (selectedProductIds.includes(id)) {
       setSelectedProductIds(selectedProductIds.filter((pId) => pId !== id));
     } else {
@@ -58,26 +78,41 @@ export default function CohostProductSelectModal({
 
   const handleSkip = () => {
     setSelectedProductIds([]);
-    toast.info("Skipped adding products to live stream.");
+    if (mode === "initial") {
+      toast.info("Skipped adding products to live stream.");
+    }
     onClose();
   };
 
   const handleNext = async () => {
-    if (selectedProductIds.length === 0) {
-      // If nothing selected, simply close modal or proceed
+    const newProductIds = selectedProductIds.filter(
+      (id) => !existingProductIdSet.has(String(id))
+    );
+
+    if (newProductIds.length === 0) {
+      if (mode === "add-more") {
+        toast.info("Please select at least one new product to add.");
+        return;
+      }
+      // If nothing selected in initial mode, simply close modal
       onClose();
       return;
     }
 
     try {
       setIsSubmitting(true);
-    
-      const res = await liveSocketService.addProducts(liveId, selectedProductIds);
+
+      const res = await liveSocketService.addProducts(liveId, newProductIds);
       if (res?.success) {
         toast.success(res?.message || "Products added to live stream!");
-        const selectedObjects = displayProducts.filter((p) =>
-          selectedProductIds.includes(p.id)
-        );
+        const uploaderName = (user as any)?.name || (user as any)?.username;
+        const selectedObjects = displayProducts
+          .filter((p) => newProductIds.includes(p.id))
+          .map((p) => ({
+            ...p,
+            uploaderRole: "co-host",
+            uploaderName,
+          }));
         const addedProducts =
           (Array.isArray(res?.data?.products) && res.data.products.length > 0
             ? res.data.products
@@ -88,7 +123,9 @@ export default function CohostProductSelectModal({
             : null) ||
           selectedObjects;
 
-        onSuccess?.(selectedProductIds, addedProducts);
+        setSelectedProductIds([]);
+        setSearchQuery("");
+        onSuccess?.(newProductIds, addedProducts);
         queryClient.invalidateQueries({ queryKey: ["lives"] });
         onClose();
       } else {
@@ -109,10 +146,12 @@ export default function CohostProductSelectModal({
         <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
           <div>
             <h3 className="text-lg font-bold text-gray-900 tracking-tight">
-              Select Your Products
+              {mode === "add-more" ? "Add More Products" : "Select Your Products"}
             </h3>
             <p className="text-xs text-gray-500 mt-0.5">
-              Choose the products you want to feature during the live stream.
+              {mode === "add-more"
+                ? "Select additional products from your store to feature during the live stream."
+                : "Choose the products you want to feature during the live stream."}
             </p>
           </div>
           <button
@@ -170,6 +209,7 @@ export default function CohostProductSelectModal({
           ) : filteredProducts.length > 0 ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
               {filteredProducts.map((product) => {
+                const isAlreadyAdded = existingProductIdSet.has(String(product.id));
                 const isSelected = selectedProductIds.includes(product.id);
                 const numericRating =
                   typeof product?.rating === "number" && !isNaN(product.rating)
@@ -185,23 +225,32 @@ export default function CohostProductSelectModal({
                   <div
                     key={product.id}
                     onClick={() => handleToggleProduct(product.id)}
-                    className={`group relative flex flex-col p-2 rounded-2xl bg-white border transition-all cursor-pointer select-none ${
-                      isSelected
-                        ? "border-[#0098EA] ring-2 ring-[#0098EA]/30 shadow-md"
-                        : "border-gray-200 hover:border-gray-300 hover:shadow-xs"
+                    className={`group relative flex flex-col p-2 rounded-2xl bg-white border transition-all select-none ${
+                      isAlreadyAdded
+                        ? "border-emerald-200 bg-emerald-50/30 opacity-75 cursor-not-allowed"
+                        : isSelected
+                        ? "border-[#0098EA] ring-2 ring-[#0098EA]/30 shadow-md cursor-pointer"
+                        : "border-gray-200 hover:border-gray-300 hover:shadow-xs cursor-pointer"
                     }`}
                   >
-                    {/* Selected Checkmark Badge */}
+                    {/* Selected / Already Added Badge */}
                     <div className="absolute top-3 right-3 z-10">
-                      <div
-                        className={`w-5 h-5 rounded-full flex items-center justify-center border transition-all ${
-                          isSelected
-                            ? "bg-[#0098EA] border-[#0098EA] text-white"
-                            : "bg-white/90 border-gray-300 group-hover:border-gray-400"
-                        }`}
-                      >
-                        {isSelected && <IoCheckmark className="text-xs" />}
-                      </div>
+                      {isAlreadyAdded ? (
+                        <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[9px] font-bold shadow-sm">
+                          <IoCheckmark className="text-[10px]" />
+                          Added
+                        </span>
+                      ) : (
+                        <div
+                          className={`w-5 h-5 rounded-full flex items-center justify-center border transition-all ${
+                            isSelected
+                              ? "bg-[#0098EA] border-[#0098EA] text-white"
+                              : "bg-white/90 border-gray-300 group-hover:border-gray-400"
+                          }`}
+                        >
+                          {isSelected && <IoCheckmark className="text-xs" />}
+                        </div>
+                      )}
                     </div>
 
                     {/* Image */}
@@ -281,7 +330,7 @@ export default function CohostProductSelectModal({
           )}
         </div>
 
-        {/* Footer Actions (Skip and Next) */}
+        {/* Footer Actions */}
         <div className="px-6 py-4 border-t border-gray-100 bg-gray-50/50 flex items-center justify-between gap-3">
           <button
             type="button"
@@ -289,12 +338,12 @@ export default function CohostProductSelectModal({
             onClick={handleSkip}
             className="px-5 py-2.5 rounded-xl border border-gray-300 bg-white hover:bg-gray-100 text-gray-700 font-semibold text-xs transition-all active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
           >
-            Skip
+            {mode === "add-more" ? "Cancel" : "Skip"}
           </button>
 
           <button
             type="button"
-            disabled={isSubmitting}
+            disabled={isSubmitting || (mode === "add-more" && selectedProductIds.length === 0)}
             onClick={handleNext}
             className="px-6 py-2.5 rounded-xl bg-[#0098EA] hover:bg-[#0082c9] text-white font-bold text-xs transition-all active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2 shadow-md cursor-pointer"
           >
@@ -303,6 +352,13 @@ export default function CohostProductSelectModal({
                 <span className="inline-block w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full animate-spin" />
                 Adding Products...
               </>
+            ) : selectedProductIds.length > 0 ? (
+              <>
+                Add {selectedProductIds.length}{" "}
+                {selectedProductIds.length === 1 ? "Product" : "Products"}
+              </>
+            ) : mode === "add-more" ? (
+              <>Add Products</>
             ) : (
               <>Next</>
             )}

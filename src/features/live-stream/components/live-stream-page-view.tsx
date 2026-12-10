@@ -3,7 +3,7 @@
 import React, { useEffect, useState, useMemo, useRef } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { toast } from "react-toastify";
-import { Eye, Share2, UserPlus, LogOut, Mic, MicOff, Video, VideoOff } from "lucide-react";
+import { Eye, Share2, UserPlus, LogOut, Mic, MicOff, Video, VideoOff, PackagePlus } from "lucide-react";
 import { HiSignal } from "react-icons/hi2";
 import { useHMSActions, useHMSStore, selectIsConnectedToRoom, selectLocalPeer, selectVideoTrackByPeerID, selectAudioTrackByPeerID, selectPeers, selectAvailableRoleNames } from "@100mslive/react-sdk";
 import LiveVideoGrid from "./live-video-grid";
@@ -18,6 +18,7 @@ import ShareModal from "./share-modal";
 import ChooseDeliveryModal from "./choose-delivery-modal";
 import { useAuth } from "@/hooks/use-auth";
 import { liveSocketService } from "../services/live-socket.service";
+import { useLiveParticipantsQuery, liveParticipantsKeys } from "../api/live-participants.queries";
 import { useLivesQuery } from "@/features/home/api/lives.queries";
 import { extractProductImageUrl } from "@/features/home/api/lives.service";
 import axiosInstance from "@/lib/axios";
@@ -46,7 +47,7 @@ export default function LiveStreamPageView() {
   const [selectedProduct, setSelectedProduct] = useState<LiveProductItem | null>(null);
 
   // Fetch lives API data
-  const { data: rawLives,refetch } = useLivesQuery();
+  const { data: rawLives, refetch } = useLivesQuery();
 
   // Determine if current user is Host vs Viewer
   const [isHost, setIsHost] = useState<boolean>(() => {
@@ -60,6 +61,10 @@ export default function LiveStreamPageView() {
   });
 
   const [actualLiveId, setActualLiveId] = useState<string>(liveId);
+  const actualLiveIdRef = useRef<string>(liveId);
+  useEffect(() => {
+    actualLiveIdRef.current = actualLiveId;
+  }, [actualLiveId]);
   const [isLiveEnded, setIsLiveEnded] = useState<boolean>(false);
   const [hostUserId, setHostUserId] = useState<string | undefined>(undefined);
   const [streamThumbnail, setStreamThumbnail] = useState<string>("");
@@ -240,33 +245,33 @@ export default function LiveStreamPageView() {
         typeof p?.quantity === "number"
           ? p.quantity
           : typeof rawP?.quantity === "number"
-          ? rawP.quantity
-          : typeof p?.stock === "number"
-          ? p.stock
-          : typeof rawP?.stock === "number"
-          ? rawP.stock
-          : p?.quantity !== undefined && !isNaN(Number(p.quantity))
-          ? Number(p.quantity)
-          : rawP?.quantity !== undefined && !isNaN(Number(rawP.quantity))
-          ? Number(rawP.quantity)
-          : undefined;
+            ? rawP.quantity
+            : typeof p?.stock === "number"
+              ? p.stock
+              : typeof rawP?.stock === "number"
+                ? rawP.stock
+                : p?.quantity !== undefined && !isNaN(Number(p.quantity))
+                  ? Number(p.quantity)
+                  : rawP?.quantity !== undefined && !isNaN(Number(rawP.quantity))
+                    ? Number(rawP.quantity)
+                    : undefined;
 
       const rawQuantitySold =
         typeof p?.quantitySold === "number"
           ? p.quantitySold
           : typeof rawP?.quantitySold === "number"
-          ? rawP.quantitySold
-          : p?.quantitySold !== undefined && !isNaN(Number(p.quantitySold))
-          ? Number(p.quantitySold)
-          : rawP?.quantitySold !== undefined && !isNaN(Number(rawP.quantitySold))
-          ? Number(rawP.quantitySold)
-          : typeof p?.soldCount === "number"
-          ? p.soldCount
-          : typeof rawP?.soldCount === "number"
-          ? rawP.soldCount
-          : p?.soldCount !== undefined && !isNaN(Number(p.soldCount))
-          ? Number(p.soldCount)
-          : undefined;
+            ? rawP.quantitySold
+            : p?.quantitySold !== undefined && !isNaN(Number(p.quantitySold))
+              ? Number(p.quantitySold)
+              : rawP?.quantitySold !== undefined && !isNaN(Number(rawP.quantitySold))
+                ? Number(rawP.quantitySold)
+                : typeof p?.soldCount === "number"
+                  ? p.soldCount
+                  : typeof rawP?.soldCount === "number"
+                    ? rawP.soldCount
+                    : p?.soldCount !== undefined && !isNaN(Number(p.soldCount))
+                      ? Number(p.soldCount)
+                      : undefined;
 
       const soldCount =
         rawQuantitySold !== undefined ? `${rawQuantitySold}` : p?.soldCount || rawP?.soldCount || "0";
@@ -324,6 +329,18 @@ export default function LiveStreamPageView() {
 
   const amIHost = isHost || localPeer?.roleName?.toLowerCase() === "host" || localPeer?.roleName?.toLowerCase() === "broadcaster";
 
+  const amICohost =
+    !amIHost &&
+    (isCohost ||
+      ["co-host", "cohost", "co_host"].includes(
+        localPeer?.roleName?.toLowerCase() || ""
+      ));
+
+  const existingProductIds = useMemo(
+    () => activeLiveProducts.map((p) => p.id).filter(Boolean),
+    [activeLiveProducts]
+  );
+
   const availableRoles = useHMSStore(selectAvailableRoleNames) || [];
   const cohostRoleName = useMemo(() => {
     return availableRoles.find((role) => {
@@ -374,9 +391,111 @@ export default function LiveStreamPageView() {
   // Live session statistics
   const [viewerCount, setViewerCount] = useState(0);
 
+  // Fetch live participants (for real co-host names & avatars on video cards and modals)
+  const { data: participantsData, refetch: refetchParticipants } = useLiveParticipantsQuery(
+    actualLiveId || liveId,
+    !isLiveEnded
+  );
+
+  // Lookup map of userId -> { name, avatar } kept in a ref for socket event handlers
+  const participantsLookupRef = useRef<Map<string, { name?: string; avatar?: string }>>(new Map());
+
+  // Keep a ref to refetchParticipants so socket handlers can call it without re-running socket effect
+  const refetchParticipantsRef = useRef(refetchParticipants);
+  useEffect(() => {
+    refetchParticipantsRef.current = refetchParticipants;
+  }, [refetchParticipants]);
+
   // Cohosts list & Modal
   const [cohosts, setCohosts] = useState<CohostParticipant[]>([]);
   const [isCohostModalOpen, setIsCohostModalOpen] = useState(false);
+
+  // Sync co-host real names & avatars from /lives/:liveId/participants API
+  useEffect(() => {
+    if (!participantsData) return;
+
+    const lookup = new Map<string, { name?: string; avatar?: string }>();
+    const allItems = [
+      ...(participantsData.host ? [participantsData.host] : []),
+      ...(Array.isArray(participantsData.coHosts) ? participantsData.coHosts : []),
+      ...(Array.isArray(participantsData.viewers) ? participantsData.viewers : []),
+      ...(Array.isArray(participantsData.participants) ? participantsData.participants : []),
+    ];
+
+    allItems.forEach((item) => {
+      const uId = item?.user?._id || item?._id;
+      if (uId) {
+        const prev = lookup.get(String(uId));
+        lookup.set(String(uId), {
+          name: item?.user?.name || prev?.name,
+          avatar: item?.user?.profileImage || prev?.avatar,
+        });
+      }
+    });
+    participantsLookupRef.current = lookup;
+
+    const apiCoHosts = (
+      Array.isArray(participantsData.coHosts) && participantsData.coHosts.length > 0
+        ? participantsData.coHosts
+        : Array.isArray(participantsData.participants)
+        ? participantsData.participants.filter((p) => {
+            const r = String(p.role || "").toLowerCase();
+            return r === "cohost" || r === "co-host" || r === "co_host";
+          })
+        : []
+    ).filter((p) => String(p.status || "").toUpperCase() === "JOINED");
+
+    setCohosts((prev) => {
+      let changed = false;
+      const updatedMap = new Map<string, CohostParticipant>();
+
+      prev.forEach((c) => {
+        const info = lookup.get(String(c.userId));
+        const isGenericName =
+          !c.username || c.username.trim().toLowerCase() === "co-host";
+        const nextName =
+          info?.name && (isGenericName || c.username !== info.name)
+            ? info.name
+            : c.username;
+        const nextAvatar = info?.avatar || c.avatar;
+        if (nextName !== c.username || nextAvatar !== c.avatar) {
+          changed = true;
+        }
+        updatedMap.set(String(c.userId), {
+          ...c,
+          username: nextName || "Co-Host",
+          avatar: nextAvatar,
+        });
+      });
+
+      apiCoHosts.forEach((item) => {
+        const uId = String(item?.user?._id || item?._id || "");
+        if (!uId) return;
+        const existing = updatedMap.get(uId);
+        const realName = item?.user?.name || existing?.username || "Co-Host";
+        const realAvatar = item?.user?.profileImage || existing?.avatar;
+        if (!existing) {
+          changed = true;
+          updatedMap.set(uId, {
+            userId: uId,
+            username: realName,
+            role: "cohost",
+            isMuted: false,
+            avatar: realAvatar,
+          });
+        } else if (existing.username !== realName || existing.avatar !== realAvatar) {
+          changed = true;
+          updatedMap.set(uId, {
+            ...existing,
+            username: realName,
+            avatar: realAvatar,
+          });
+        }
+      });
+
+      return changed ? Array.from(updatedMap.values()) : prev;
+    });
+  }, [participantsData]);
 
   // End Stream Confirmation Modal state
   const [isEndModalOpen, setIsEndModalOpen] = useState(false);
@@ -396,10 +515,18 @@ export default function LiveStreamPageView() {
     invitationId?: string;
   } | null>(null);
 
-  // Co-host product selection modal state (after accepting invitation)
+  // Co-host product selection modal state (on invite accept & adding more products during live)
   const [isCohostProductModalOpen, setIsCohostProductModalOpen] = useState(false);
+  const [cohostProductModalMode, setCohostProductModalMode] = useState<"initial" | "add-more">("initial");
+
+  const handleOpenAddCohostProducts = () => {
+    setCohostProductModalMode("add-more");
+    setIsCohostProductModalOpen(true);
+  };
 
   const hasJoinedRef = useRef(false);
+  const isLeaveConfirmedRef = useRef(false);
+  const hasPushedHistoryGuardRef = useRef(false);
 
   // 100ms Live Session Connection & Role Management
   useEffect(() => {
@@ -439,7 +566,7 @@ export default function LiveStreamPageView() {
         if (token && isMounted && !isHMSConnected) {
           try {
             await hmsActions.join({
-              userName: "Host",
+              userName: (user as any)?.name || (user as any)?.username || "Host",
               authToken: token,
             });
             hmsActions.setLocalVideoEnabled(isCameraOn);
@@ -527,7 +654,7 @@ export default function LiveStreamPageView() {
         if (token && isMounted && !isHMSConnected) {
           try {
             await hmsActions.join({
-              userName: "Viewer",
+              userName: (user as any)?.name || (user as any)?.username || "Viewer",
               authToken: token,
             });
             // CRITICAL VIEWER RULE: Never publish local media for viewer (cohost handled separately)
@@ -553,18 +680,51 @@ export default function LiveStreamPageView() {
       }
     };
 
-    const handleLiveEnded = () => {
+    const handleLiveEnded = (rawRes?: any) => {
+      const res = Array.isArray(rawRes)
+        ? typeof rawRes[0] === "string"
+          ? rawRes[1]
+          : rawRes[0]
+        : rawRes;
+      const resData = res?.data || res;
+      const endedLiveId =
+        resData?.liveId ||
+        resData?.live?._id ||
+        resData?.live?.id ||
+        resData?._id ||
+        res?.liveId ||
+        res?.live?._id ||
+        res?._id;
+
+      if (
+        endedLiveId &&
+        String(endedLiveId) !== String(liveId) &&
+        String(endedLiveId) !== String(actualLiveIdRef.current)
+      ) {
+        return;
+      }
+
       setIsLiveEnded(true);
-      toast.info("The live stream has ended.");
+      isLeaveConfirmedRef.current = true;
+      setIsLeaveModalOpen(false);
+      setIsCohostProductModalOpen(false);
+      setCohostInvite(null);
+      toast.info("The live stream has ended.", { toastId: "live-ended-toast" });
       if (typeof window !== "undefined") {
         sessionStorage.removeItem("current_host_live_id");
+        localStorage.removeItem("current_host_live_id");
         sessionStorage.removeItem(`hms_token_${liveId}`);
+        localStorage.removeItem(`hms_token_${liveId}`);
         sessionStorage.removeItem(`host_mic_${liveId}`);
         sessionStorage.removeItem(`host_camera_${liveId}`);
       }
       queryClient.invalidateQueries({ queryKey: ["lives"] });
       queryClient.refetchQueries({ queryKey: ["lives"] });
-      hmsActions.leave().catch(() => {});
+      hmsActions.leave().catch(() => { });
+
+      if (!isHost) {
+        router.replace("/");
+      }
     };
 
     const handleHostReconnected = async (rawRes: any) => {
@@ -614,7 +774,7 @@ export default function LiveStreamPageView() {
 
       if (freshToken) {
         try {
-          await hmsActions.leave().catch(() => {});
+          await hmsActions.leave().catch(() => { });
           await hmsActions.join({
             authToken: freshToken,
             userName: user?.name || user?.username || "Host",
@@ -685,7 +845,7 @@ export default function LiveStreamPageView() {
 
       if (freshToken) {
         try {
-          await hmsActions.leave().catch(() => {});
+          await hmsActions.leave().catch(() => { });
           await hmsActions.join({
             authToken: freshToken,
             userName:
@@ -732,21 +892,57 @@ export default function LiveStreamPageView() {
     const handleCohostAdded = (data: any) => {
       const resData = data?.data || data;
 
-      const username = resData?.username || resData?.user?.name || resData?.name || "Co-Host";
-      toast.success(`${username} joined as co-host.`);
       const userId = resData?.userId || resData?.user?._id || resData?._id;
+      const lookupInfo = userId ? participantsLookupRef.current.get(String(userId)) : undefined;
+      const resolvedName =
+        resData?.username ||
+        resData?.user?.name ||
+        resData?.name ||
+        lookupInfo?.name ||
+        "Co-Host";
+      const resolvedAvatar =
+        resData?.profileImage ||
+        resData?.user?.profileImage ||
+        resData?.avatar ||
+        lookupInfo?.avatar;
+
+      toast.success(`${resolvedName} joined as co-host.`);
       if (userId) {
         setCohosts((prev) => {
-          if (prev.some((c) => c.userId === userId)) return prev;
-          return [...prev, { userId, username, role: "cohost", isMuted: false }];
+          const existingIdx = prev.findIndex((c) => String(c.userId) === String(userId));
+          if (existingIdx !== -1) {
+            const existing = prev[existingIdx];
+            const nextName =
+              resolvedName !== "Co-Host" ? resolvedName : existing.username;
+            const nextAvatar = resolvedAvatar || existing.avatar;
+            if (nextName === existing.username && nextAvatar === existing.avatar) {
+              return prev;
+            }
+            const copy = [...prev];
+            copy[existingIdx] = { ...existing, username: nextName, avatar: nextAvatar };
+            return copy;
+          }
+          return [
+            ...prev,
+            {
+              userId: String(userId),
+              username: resolvedName,
+              role: "cohost",
+              isMuted: false,
+              avatar: resolvedAvatar,
+            },
+          ];
         });
+
+        queryClient.invalidateQueries({ queryKey: liveParticipantsKeys.all });
+        refetchParticipantsRef.current?.();
 
         if (amIHost) {
           const peer = hmsPeersRef.current.find((p) => p.customerUserId === userId);
           if (peer) {
             hmsActions
               .changeRoleOfPeer(peer.id, cohostRoleName, true)
-              .then(() => {})
+              .then(() => { })
               .catch((err) => {
                 console.error(`[HMS ROLE] Role change failed:`, err);
               });
@@ -772,7 +968,9 @@ export default function LiveStreamPageView() {
       const resData = data?.data || data;
       const userId = typeof resData === "string" ? resData : resData?.userId || resData?.user?._id || resData?._id;
       if (userId) {
-        setCohosts((prev) => prev.filter((c) => c.userId !== userId));
+        setCohosts((prev) => prev.filter((c) => String(c.userId) !== String(userId)));
+        queryClient.invalidateQueries({ queryKey: liveParticipantsKeys.all });
+        refetchParticipantsRef.current?.();
         toast.info("A co-host was removed from the stream.");
 
         if (amIHost) {
@@ -780,7 +978,7 @@ export default function LiveStreamPageView() {
           if (peer) {
             hmsActions
               .changeRoleOfPeer(peer.id, viewerRoleName, true)
-              .then(() => {})
+              .then(() => { })
               .catch((err) => {
                 console.error(`[HMS ROLE] Role change failed for peer ${peer.name}:`, err);
               });
@@ -839,8 +1037,8 @@ export default function LiveStreamPageView() {
       const prodsToMerge: any[] = Array.isArray(incomingList)
         ? incomingList
         : singleItem
-        ? [singleItem]
-        : [];
+          ? [singleItem]
+          : [];
 
       if (prodsToMerge.length > 0) {
         toast.info("New products added to the live stream!");
@@ -978,7 +1176,7 @@ export default function LiveStreamPageView() {
 
         hmsActions
           .changeRoleOfPeer(peer.id, cohostRoleName, true)
-          .then(() => {})
+          .then(() => { })
           .catch((err) => {
             console.error(`[HMS ROLE] Role change failed for peer ${peer.name}:`, err);
           });
@@ -1049,12 +1247,12 @@ export default function LiveStreamPageView() {
           // If they joined previously and left 100ms, immediately remove them from cohosts
           if (status.hasJoined100ms) {
             setCohosts((prev) => prev.filter((c) => c.userId !== cohost.userId));
-            liveSocketService.kickCohost(liveId, cohost.userId).catch(() => {});
+            liveSocketService.kickCohost(liveId, cohost.userId).catch(() => { });
           } else {
             // Never joined 100ms within 10 seconds -> cleanup
             if (now - status.addedAt > 10000) {
               setCohosts((prev) => prev.filter((c) => c.userId !== cohost.userId));
-              liveSocketService.kickCohost(liveId, cohost.userId).catch(() => {});
+              liveSocketService.kickCohost(liveId, cohost.userId).catch(() => { });
             }
           }
         }
@@ -1075,10 +1273,10 @@ export default function LiveStreamPageView() {
       const enableMedia = async () => {
         try {
           setIsCohost(true);
-          
+
           await hmsActions.setLocalVideoEnabled(true);
           await hmsActions.setLocalAudioEnabled(true);
-          
+
           setIsCameraOn(true);
           setIsMicOn(true);
         } catch (error) {
@@ -1091,10 +1289,11 @@ export default function LiveStreamPageView() {
       const disableMedia = async () => {
         try {
           setIsCohost(false);
-          
+          setIsCohostProductModalOpen(false);
+
           await hmsActions.setLocalVideoEnabled(false);
           await hmsActions.setLocalAudioEnabled(false);
-          
+
           setIsCameraOn(false);
           setIsMicOn(false);
         } catch (error) {
@@ -1109,15 +1308,21 @@ export default function LiveStreamPageView() {
   const handleConfirmEndLive = async () => {
     try {
       setIsEndingStream(true);
+      isLeaveConfirmedRef.current = true;
+      const targetLiveId = actualLiveId || liveId;
       try {
         await hmsActions.leave();
       } catch (e) {
         console.warn("HMS leave error:", e);
       }
-      await liveSocketService.endLive(liveId);
+      await liveSocketService.endLive(targetLiveId);
       if (typeof window !== "undefined") {
         sessionStorage.removeItem("current_host_live_id");
+        localStorage.removeItem("current_host_live_id");
         sessionStorage.removeItem(`hms_token_${liveId}`);
+        localStorage.removeItem(`hms_token_${liveId}`);
+        sessionStorage.removeItem(`hms_token_${targetLiveId}`);
+        localStorage.removeItem(`hms_token_${targetLiveId}`);
         sessionStorage.removeItem(`host_mic_${liveId}`);
         sessionStorage.removeItem(`host_camera_${liveId}`);
       }
@@ -1125,8 +1330,9 @@ export default function LiveStreamPageView() {
       queryClient.refetchQueries({ queryKey: ["lives"] });
       setIsEndModalOpen(false);
       setIsLiveEnded(true);
-      router.push("/");
+      router.replace("/");
     } catch (error: any) {
+      isLeaveConfirmedRef.current = false;
       console.error("Failed to end live stream:", error);
       toast.error(error?.message || "Failed to end live stream.");
     } finally {
@@ -1168,19 +1374,24 @@ export default function LiveStreamPageView() {
     }
   };
 
-  const isLeaveConfirmedRef = useRef(false);
-
-  // Intercept browser back button for viewers to prompt Leave Room confirmation modal
+  // Intercept browser back button for both Host (End Stream modal) and Viewers (Leave Room modal)
   useEffect(() => {
-    if (isHost || isLiveEnded) return;
+    if (isLiveEnded) return;
 
     if (typeof window !== "undefined") {
-      window.history.pushState({ liveRoom: true }, "", window.location.href);
+      if (!hasPushedHistoryGuardRef.current) {
+        window.history.pushState({ liveRoom: true }, "", window.location.href);
+        hasPushedHistoryGuardRef.current = true;
+      }
 
       const handlePopState = () => {
         if (!isLeaveConfirmedRef.current) {
           window.history.pushState({ liveRoom: true }, "", window.location.href);
-          setIsLeaveModalOpen(true);
+          if (isHost || amIHost) {
+            setIsEndModalOpen(true);
+          } else {
+            setIsLeaveModalOpen(true);
+          }
         }
       };
 
@@ -1189,7 +1400,7 @@ export default function LiveStreamPageView() {
         window.removeEventListener("popstate", handlePopState);
       };
     }
-  }, [isHost, isLiveEnded]);
+  }, [isHost, amIHost, isLiveEnded]);
 
   // Automatically leave room when the tab/window is closed
   useEffect(() => {
@@ -1268,9 +1479,8 @@ export default function LiveStreamPageView() {
             <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
               {/* LIVE Tag */}
               <span
-                className={`${
-                  isLiveEnded ? "bg-gray-600" : "bg-[#FF3B30] animate-pulse"
-                } text-white text-[10px] sm:text-[11px] font-black px-2 sm:px-2.5 py-0.5 rounded-full flex items-center gap-1 shadow-md uppercase tracking-wider whitespace-nowrap shrink-0`}
+                className={`${isLiveEnded ? "bg-gray-600" : "bg-[#FF3B30] animate-pulse"
+                  } text-white text-[10px] sm:text-[11px] font-black px-2 sm:px-2.5 py-0.5 rounded-full flex items-center gap-1 shadow-md uppercase tracking-wider whitespace-nowrap shrink-0`}
               >
                 <HiSignal className="text-xs" /> {isLiveEnded ? "ENDED" : "LIVE"}
               </span>
@@ -1297,6 +1507,20 @@ export default function LiveStreamPageView() {
                   title="Invite Co-Host"
                 >
                   <UserPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                </button>
+              )}
+
+              {/* Add More Products Button (Co-Host Only) */}
+              {amICohost && !isLiveEnded && (
+                <button
+                  type="button"
+                  onClick={handleOpenAddCohostProducts}
+                  className="bg-[#0098EA] hover:bg-[#0082c9] active:scale-95 text-white text-[11px] sm:text-xs font-bold px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-full shadow-md transition-all cursor-pointer flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0"
+                  title="Add Products to Live Stream"
+                >
+                  <PackagePlus className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Add Products</span>
+                  <span className="sm:hidden">Products</span>
                 </button>
               )}
 
@@ -1344,6 +1568,7 @@ export default function LiveStreamPageView() {
                 isHost={isHost}
                 isCohost={isCohost}
                 hostUserId={hostUserId}
+                currentUserName={(user as any)?.name || (user as any)?.username || ""}
                 isMicOn={isMicOn}
                 isCameraOn={isCameraOn}
                 isMirrored={true}
@@ -1393,7 +1618,9 @@ export default function LiveStreamPageView() {
               setSocketProducts([]);
               await refetch();
             }}
-            showAddToCart={!isHost && !isCohost}
+            showAddToCart={!isHost && !amICohost}
+            canAddProducts={amICohost && !isLiveEnded}
+            onAddProducts={handleOpenAddCohostProducts}
           />
         </div>
       </main>
@@ -1410,7 +1637,7 @@ export default function LiveStreamPageView() {
       )}
 
       {/* End Stream Confirmation Modal (Host only) */}
-      {isHost && (
+      {(isHost || amIHost) && (
         <EndStreamModal
           isOpen={isEndModalOpen}
           onClose={() => setIsEndModalOpen(false)}
@@ -1463,6 +1690,7 @@ export default function LiveStreamPageView() {
               }
 
               toast.info("Accepted co-host invitation. Connecting to stream...");
+              setCohostProductModalMode("initial");
               setIsCohostProductModalOpen(true);
             } catch (err) {
               toast.error("Failed to accept co-host invitation.");
@@ -1487,6 +1715,8 @@ export default function LiveStreamPageView() {
       <CohostProductSelectModal
         isOpen={isCohostProductModalOpen}
         liveId={actualLiveId || cohostInvite?.liveId || liveId}
+        existingProductIds={existingProductIds}
+        mode={cohostProductModalMode}
         onClose={() => setIsCohostProductModalOpen(false)}
         onSuccess={(addedProductIds, returnedProducts) => {
           console.log("[Co-Host] Products added to live:", addedProductIds, returnedProducts);
@@ -1499,9 +1729,23 @@ export default function LiveStreamPageView() {
               });
               returnedProducts.forEach((item) => {
                 const id = resolveProductId(item);
-                if (id) map.set(id, item);
+                if (id) {
+                  const existing = map.get(id);
+                  if (existing && typeof existing === "object" && typeof item === "object") {
+                    map.set(id, { ...existing, ...item });
+                  } else {
+                    map.set(id, item);
+                  }
+                }
               });
-              return Array.from(map.values());
+              const updated = Array.from(map.values());
+              if (typeof window !== "undefined") {
+                const targetId = actualLiveId || liveId;
+                if (targetId) {
+                  sessionStorage.setItem(`live_products_${targetId}`, JSON.stringify(updated));
+                }
+              }
+              return updated;
             });
           }
           refetch();

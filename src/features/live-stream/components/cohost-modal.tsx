@@ -347,35 +347,90 @@ export default function CohostModal({
 
   if (!isOpen) return null;
 
-  const viewersList =
-    Array.isArray(participantsData?.viewers) &&
-    participantsData.viewers.length > 0
-      ? participantsData.viewers
-      : Array.isArray(participantsData?.participants)
-      ? participantsData.participants.filter((p) => p.role !== "host")
-      : [];
+  const isJoinedStatus = (status?: string) =>
+    String(status || "").toUpperCase() === "JOINED";
 
-  // Merge viewers from API with the socket-level cohosts
-  // to ensure cohosts are always displayed even if query is loading or cached.
-  const mergedList = [...viewersList];
-  cohosts.forEach((cohost) => {
-    const exists = mergedList.some((item) => {
-      const uId = item.user?._id || item._id;
-      return uId === cohost.userId;
-    });
-    if (!exists) {
-      mergedList.push({
-        _id: cohost.userId,
-        role: "cohost",
-        status: "active",
+  const isCohostRole = (role?: string) => {
+    const r = String(role || "").toLowerCase();
+    return r === "cohost" || r === "co-host" || r === "co_host";
+  };
+
+  const joinedCoHosts = Array.isArray(participantsData?.coHosts)
+    ? participantsData.coHosts.filter((p) => isJoinedStatus(p.status))
+    : [];
+
+  const joinedViewers = Array.isArray(participantsData?.viewers)
+    ? participantsData.viewers.filter((p) => isJoinedStatus(p.status))
+    : [];
+
+  const joinedParticipants = Array.isArray(participantsData?.participants)
+    ? participantsData.participants.filter(
+        (p) => String(p.role || "").toLowerCase() !== "host" && isJoinedStatus(p.status)
+      )
+    : [];
+
+  // Combine joined coHosts + viewers + participants from API, deduplicated by userId,
+  // so co-hosts always keep their real name & profileImage from the API.
+  const mergedMap = new Map<string, any>();
+  const addApiItem = (item: any) => {
+    const uId = String(item?.user?._id || item?._id || "");
+    if (!uId) return;
+    const existing = mergedMap.get(uId);
+    if (!existing) {
+      mergedMap.set(uId, item);
+    } else {
+      mergedMap.set(uId, {
+        ...existing,
+        ...item,
+        role: isCohostRole(item.role) ? item.role : existing.role,
         user: {
-          _id: cohost.userId,
+          ...existing.user,
+          ...item.user,
+          name: item?.user?.name || existing?.user?.name,
+          profileImage: item?.user?.profileImage || existing?.user?.profileImage,
+        },
+      });
+    }
+  };
+
+  joinedCoHosts.forEach(addApiItem);
+  joinedViewers.forEach(addApiItem);
+  joinedParticipants.forEach(addApiItem);
+
+  // Merge socket-level cohosts only if missing from API list, or enrich role without overwriting real name
+  cohosts.forEach((cohost) => {
+    const uId = String(cohost.userId);
+    const existing = mergedMap.get(uId);
+    if (!existing) {
+      mergedMap.set(uId, {
+        _id: uId,
+        role: "cohost",
+        status: "JOINED",
+        user: {
+          _id: uId,
           name: cohost.username,
           profileImage: cohost.avatar,
         },
-      } as any);
+      });
+    } else {
+      const existingName = existing?.user?.name;
+      const fallbackName =
+        cohost.username && cohost.username.toLowerCase() !== "co-host"
+          ? cohost.username
+          : existingName;
+      mergedMap.set(uId, {
+        ...existing,
+        role: "cohost",
+        user: {
+          ...existing.user,
+          name: existingName || fallbackName,
+          profileImage: existing?.user?.profileImage || cohost.avatar,
+        },
+      });
     }
   });
+
+  const mergedList = Array.from(mergedMap.values());
 
   const handleInviteUser = async (userId: string, userName: string) => {
     try {
@@ -408,7 +463,12 @@ export default function CohostModal({
     }
   };
 
-  const cohostCount = cohosts.length;
+  const activeCohosts = mergedList.filter(
+    (item) =>
+      isCohostRole(item.role) ||
+      cohosts.some((c) => String(c.userId) === String(item.user?._id || item._id))
+  );
+  const cohostCount = activeCohosts.length;
   const openSlots = Math.max(0, 5 - cohostCount);
 
   return (
@@ -483,17 +543,22 @@ export default function CohostModal({
           <div className="mt-4 flex items-center gap-2">
             <div className="flex items-center -space-x-1.5">
               {Array.from({ length: 5 }).map((_, index) => {
-                const filled = index < cohostCount;
+                const guest = activeCohosts[index];
+                const filled = Boolean(guest);
+                const guestName = guest?.user?.name || "Co-Host";
+                const guestAvatar = guest?.user?.profileImage;
 
                 return (
                   <div
-                    key={index}
+                    key={guest ? String(guest.user?._id || guest._id || index) : `slot-${index}`}
+                    title={filled ? guestName : "Open guest slot"}
                     className={`
                       flex h-[28px] w-[28px]
                       items-center justify-center
                       rounded-full
                       border-2
                       ring-2 ring-white
+                      overflow-hidden
                       transition-all
                       ${
                         filled
@@ -502,7 +567,23 @@ export default function CohostModal({
                       }
                     `}
                   >
-                    {!filled && (
+                    {filled ? (
+                      guestAvatar ? (
+                        <img
+                          src={guestAvatar}
+                          alt={guestName}
+                          className="h-full w-full object-cover"
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).src =
+                              "/upload-profile-image-icon.png";
+                          }}
+                        />
+                      ) : (
+                        <span className="text-[11px] font-bold text-white uppercase leading-none">
+                          {guestName.charAt(0)}
+                        </span>
+                      )
+                    ) : (
                       <span className="text-[15px] leading-none text-[#b0b0b0]">
                         +
                       </span>
@@ -573,7 +654,9 @@ export default function CohostModal({
                   item.user?.profileImage ||
                   "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80";
 
-                const isCohost = cohosts.some((c) => c.userId === uId);
+                const isCohost =
+                  isCohostRole(item.role) ||
+                  cohosts.some((c) => String(c.userId) === String(uId));
                 const isInvited =
                   invitedUserIds.has(uId) || isCohost;
 
@@ -592,12 +675,13 @@ export default function CohostModal({
                         const res = await liveSocketService.kickCohost(liveId, uId);
                         if (res.success) {
                           toast.success(`Removed guest ${uName}.`);
-                          onUpdateCohosts(cohosts.filter((c) => c.userId !== uId));
+                          onUpdateCohosts(cohosts.filter((c) => String(c.userId) !== String(uId)));
                           setInvitedUserIds((prev) => {
                             const next = new Set(prev);
                             next.delete(uId);
                             return next;
                           });
+                          refetch();
                         } else {
                           toast.error(res.message || "Failed to remove guest.");
                         }

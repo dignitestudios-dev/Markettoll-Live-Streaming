@@ -292,7 +292,7 @@ export default function HomeView() {
       {/* Stream Quick View Modal */}
       {activeStreamModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl max-w-xl w-full overflow-hidden shadow-2xl relative border border-gray-100 select-none">
+          <div className="bg-white rounded-3xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl relative border border-gray-100 select-none">
             <button
               type="button"
               onClick={() => setActiveStreamModal(null)}
@@ -301,7 +301,7 @@ export default function HomeView() {
               <IoClose className="w-5 h-5" />
             </button>
 
-            <div className="relative aspect-video w-full bg-black">
+            <div className="relative h-48 sm:h-56 w-full shrink-0 bg-black">
               <img
                 src={activeStreamModal.thumbnail}
                 alt={activeStreamModal.title}
@@ -339,89 +339,91 @@ export default function HomeView() {
               </div>
             </div>
 
-            <div className="p-5 space-y-3">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500">
+            <div className="flex-1 min-h-0 flex flex-col px-5 pt-4 pb-3 gap-3">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500 shrink-0">
                 Featured Live Products ({activeStreamModal.products.length})
               </h4>
               {activeStreamModal.products.length > 0 ? (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {activeStreamModal.products.map((prod) => (
-                    <div
-                      key={prod.id}
-                      className="flex flex-col gap-1.5 bg-gray-50 p-2 rounded-xl border border-gray-100 group hover:border-[#0098EA]/40 transition-colors"
-                    >
-                      <div className="relative aspect-square rounded-lg overflow-hidden bg-gray-100">
-                        <img
-                          src={prod.image}
-                          alt={prod.title || "product"}
-                          className="w-full h-full object-cover group-hover:scale-105 transition"
-                        />
-                        {prod.discount && (
-                          <span className="absolute top-1 left-1 bg-[#FF3B30] text-white text-[9px] font-black px-1.5 py-0.5 rounded shadow-xs z-10">
-                            {prod.discount}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-col min-w-0">
-                        <span
-                          className="text-xs font-semibold text-gray-800 truncate"
-                          title={prod.title}
-                        >
-                          {prod.title}
-                        </span>
-                        <div className="flex items-baseline gap-1.5 mt-0.5">
-                          <span className="text-xs font-bold text-[#0098EA]">
-                            {prod.price}
-                          </span>
-                          {prod.originalPrice && (
-                            <span className="text-[10px] text-gray-400 line-through">
-                              {prod.originalPrice}
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pr-1">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pb-1">
+                    {activeStreamModal.products.map((prod) => (
+                      <div
+                        key={prod.id}
+                        className="flex flex-col gap-1.5 bg-gray-50 p-2 rounded-xl border border-gray-100 group hover:border-[#0098EA]/40 transition-colors"
+                      >
+                        <div className="relative aspect-square rounded-lg overflow-hidden bg-gray-100">
+                          <img
+                            src={prod.image}
+                            alt={prod.title || "product"}
+                            className="w-full h-full object-cover group-hover:scale-105 transition"
+                          />
+                          {prod.discount && (
+                            <span className="absolute top-1 left-1 bg-[#FF3B30] text-white text-[9px] font-black px-1.5 py-0.5 rounded shadow-xs z-10">
+                              {prod.discount}
                             </span>
                           )}
                         </div>
-                        {/* Stock & Sold Badges */}
-                        {(prod.quantity !== undefined || prod.quantitySold !== undefined) && (
-                          <div className="flex items-center gap-1 mt-1 flex-wrap">
-                            {prod.quantity !== undefined && (
-                              <span className="inline-flex items-center gap-1 text-[9px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/60 leading-none">
-                                <span className="w-1 h-1 rounded-full bg-emerald-500" />
-                                Stock: {prod.quantity}
-                              </span>
-                            )}
-                            {prod.quantitySold !== undefined && (
-                              <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200/60 leading-none">
-                                Sold: {prod.quantitySold}
+                        <div className="flex flex-col min-w-0">
+                          <span
+                            className="text-xs font-semibold text-gray-800 truncate"
+                            title={prod.title}
+                          >
+                            {prod.title}
+                          </span>
+                          <div className="flex items-baseline gap-1.5 mt-0.5">
+                            <span className="text-xs font-bold text-[#0098EA]">
+                              {prod.price}
+                            </span>
+                            {prod.originalPrice && (
+                              <span className="text-[10px] text-gray-400 line-through">
+                                {prod.originalPrice}
                               </span>
                             )}
                           </div>
-                        )}
+                          {/* Stock & Sold Badges */}
+                          {(prod.quantity !== undefined || prod.quantitySold !== undefined) && (
+                            <div className="flex items-center gap-1 mt-1 flex-wrap">
+                              {prod.quantity !== undefined && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/60 leading-none">
+                                  <span className="w-1 h-1 rounded-full bg-emerald-500" />
+                                  Stock: {prod.quantity}
+                                </span>
+                              )}
+                              {prod.quantitySold !== undefined && (
+                                <span className="inline-flex items-center gap-1 text-[9px] font-medium text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200/60 leading-none">
+                                  Sold: {prod.quantitySold}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               ) : (
                 <div className="p-4 bg-gray-50 rounded-xl text-center text-xs text-gray-400 font-medium">
                   No products listed for this stream.
                 </div>
               )}
+            </div>
 
-              <div className="pt-2 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => handleJoinStreamRoom(activeStreamModal.id)}
-                  disabled={joiningId === activeStreamModal.id}
-                  className="w-full py-2.5 bg-[#0098EA] hover:bg-blue-600 disabled:opacity-70 disabled:cursor-not-allowed text-white font-bold rounded-xl text-sm transition shadow-sm cursor-pointer flex items-center justify-center gap-2"
-                >
-                  {joiningId === activeStreamModal.id ? (
-                    <>
-                      <span className="inline-block w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
-                      Joining...
-                    </>
-                  ) : (
-                    "Join Stream Room"
-                  )}
-                </button>
-              </div>
+            <div className="shrink-0 px-5 py-3.5 border-t border-gray-100 bg-white">
+              <button
+                type="button"
+                onClick={() => handleJoinStreamRoom(activeStreamModal.id)}
+                disabled={joiningId === activeStreamModal.id}
+                className="w-full py-2.5 bg-[#0098EA] hover:bg-blue-600 disabled:opacity-70 disabled:cursor-not-allowed text-white font-bold rounded-xl text-sm transition shadow-sm cursor-pointer flex items-center justify-center gap-2"
+              >
+                {joiningId === activeStreamModal.id ? (
+                  <>
+                    <span className="inline-block w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+                    Joining...
+                  </>
+                ) : (
+                  "Join Stream Room"
+                )}
+              </button>
             </div>
           </div>
         </div>

@@ -9,6 +9,7 @@ import {
   IoStarSharp,
   IoPeopleSharp,
   IoRefreshOutline,
+  IoAddOutline,
 } from "react-icons/io5";
 
 export interface LiveProductItem {
@@ -30,6 +31,8 @@ interface LiveProductsCarouselProps {
   onAddToCart?: (product: LiveProductItem) => void;
   onRefresh?: () => void | Promise<void>;
   showAddToCart?: boolean;
+  canAddProducts?: boolean;
+  onAddProducts?: () => void;
 }
 
 export default function LiveProductsCarousel({
@@ -37,10 +40,12 @@ export default function LiveProductsCarousel({
   onAddToCart,
   onRefresh,
   showAddToCart = true,
+  canAddProducts = false,
+  onAddProducts,
 }: LiveProductsCarouselProps) {
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  if (!products || products.length === 0) {
+  if ((!products || products.length === 0) && !canAddProducts) {
     return null;
   }
 
@@ -71,9 +76,22 @@ export default function LiveProductsCarousel({
         </div>
 
         <div className="flex items-center gap-3">
-          <span className="text-[11px] text-gray-400 font-medium hover:text-white cursor-pointer transition-colors">
-            Scroll for more &rarr;
-          </span>
+          {products.length > 0 && (
+            <span className="text-[11px] text-gray-400 font-medium hover:text-white cursor-pointer transition-colors">
+              Scroll for more &rarr;
+            </span>
+          )}
+
+          {canAddProducts && onAddProducts && (
+            <button
+              type="button"
+              onClick={onAddProducts}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#0098EA] hover:bg-[#0082c9] active:scale-95 text-white text-[11px] sm:text-xs font-bold shadow-md transition-all cursor-pointer"
+            >
+              <IoAddOutline className="text-sm sm:text-base" />
+              <span>Add Products</span>
+            </button>
+          )}
 
           {/* Refresh Button */}
          {/* Refresh Button */}
@@ -111,7 +129,24 @@ export default function LiveProductsCarousel({
       </div>
 
       {/* Horizontal Scroll Product Cards */}
-      <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-thin scrollbar-thumb-white/10">
+      {products.length === 0 ? (
+        <div className="w-full py-6 px-4 rounded-2xl border border-dashed border-white/15 bg-white/[0.02] flex flex-col sm:flex-row items-center justify-center gap-3 text-center sm:text-left">
+          <p className="text-xs text-gray-400">
+            No products featured in this live stream yet.
+          </p>
+          {canAddProducts && onAddProducts && (
+            <button
+              type="button"
+              onClick={onAddProducts}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#0098EA]/15 hover:bg-[#0098EA] text-[#0098EA] hover:text-white border border-[#0098EA]/40 text-xs font-bold transition-all cursor-pointer"
+            >
+              <IoAddOutline className="text-sm" />
+              Add Your Products
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-thin scrollbar-thumb-white/10">
         {products.map((prod) => {
           const roleLower = prod.uploaderRole?.toLowerCase().trim() || "";
           const isHostProduct = roleLower === "host";
@@ -236,7 +271,8 @@ export default function LiveProductsCarousel({
             </div>
           );
         })}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

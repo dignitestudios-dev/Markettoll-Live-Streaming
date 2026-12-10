@@ -39,7 +39,7 @@ export default function LiveChatPanel({
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputMessage, setInputMessage] = useState("");
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Socket listener for new messages
   useEffect(() => {
@@ -111,7 +111,12 @@ export default function LiveChatPanel({
   }, [liveId, isHost, myName, currentUserId, userAvatar]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const container = messagesContainerRef.current;
+    if (!container || messages.length === 0) return;
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: "smooth",
+    });
   }, [messages]);
 
   const handleSendMessage = async (e: React.FormEvent) => {
@@ -216,7 +221,10 @@ export default function LiveChatPanel({
   return (
     <div className="w-full lg:w-[320px] xl:w-[360px] h-[460px] lg:h-[500px] max-h-[500px] bg-[#0E1420] border-l border-white/10 flex flex-col justify-between p-4 shadow-2xl select-none overflow-hidden shrink-0">
       {/* Messages Scroll Area */}
-      <div className="flex-1 min-h-0 overflow-y-auto py-2 flex flex-col gap-3 pr-1.5 scrollbar-thin scrollbar-thumb-white/20 scrollbar-track-transparent">
+      <div
+        ref={messagesContainerRef}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain py-2 flex flex-col gap-3 pr-1.5 scrollbar-thin scrollbar-thumb-white/20 scrollbar-track-transparent"
+      >
         {messages.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center h-full select-none my-auto">
             <div className="w-14 h-14 rounded-full bg-gradient-to-tr from-[#0098EA]/10 to-[#003DAC]/20 flex items-center justify-center mb-3.5 border border-white/5 shadow-inner">
@@ -255,7 +263,6 @@ export default function LiveChatPanel({
             </div>
           ))
         )}
-        <div ref={messagesEndRef} />
       </div>
 
       {/* Floating Reactions Toolbar & Message Input */}

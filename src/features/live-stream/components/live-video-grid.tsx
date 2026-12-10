@@ -26,6 +26,7 @@ interface LiveVideoGridProps {
   isHost?: boolean;
   isCohost?: boolean;
   hostUserId?: string;
+  currentUserName?: string;
   isMicOn: boolean;
   isCameraOn: boolean;
   isMirrored?: boolean;
@@ -72,6 +73,7 @@ export default function LiveVideoGrid({
   isHost = true,
   isCohost = false,
   hostUserId,
+  currentUserName,
   isMicOn,
   isCameraOn,
   isMirrored = true,
@@ -230,15 +232,34 @@ export default function LiveVideoGrid({
   cohostPeers.forEach((p) => {
     const socketCohost = cohosts.find(
       (c) =>
-        c.userId === p.customerUserId ||
-        c.userId === p.id ||
-        (c.username && p.name && c.username.toLowerCase() === p.name.toLowerCase())
+        (p.customerUserId && String(c.userId) === String(p.customerUserId)) ||
+        String(c.userId) === String(p.id) ||
+        (c.username &&
+          c.username.toLowerCase() !== "co-host" &&
+          p.name &&
+          c.username.toLowerCase() === p.name.toLowerCase())
     );
+    const validSocketName =
+      socketCohost?.username &&
+      socketCohost.username.trim() !== "" &&
+      socketCohost.username.toLowerCase() !== "co-host"
+        ? socketCohost.username
+        : undefined;
+    const validPeerName =
+      p.name &&
+      p.name.trim() !== "" &&
+      p.name.toLowerCase() !== "viewer" &&
+      p.name.toLowerCase() !== "co-host"
+        ? p.name
+        : undefined;
+    const resolvedName =
+      validSocketName ||
+      validPeerName ||
+      (p.isLocal ? currentUserName || "You (Co-Host)" : "Co-Host");
+
     activeParticipants.push({
       userId: p.id, // Use 100ms peer ID for key rendering stability
-      username:
-        socketCohost?.username ||
-        (p.name && p.name !== "Viewer" ? p.name : p.isLocal ? "You (Co-Host)" : "Co-Host"),
+      username: resolvedName,
       avatar:
         socketCohost?.avatar ||
         "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80",
@@ -253,7 +274,7 @@ export default function LiveVideoGrid({
   if (isCohost && !isLocalCohostAdded && localPeer) {
     activeParticipants.unshift({
       userId: localPeer.id,
-      username: "You (Co-Host)",
+      username: currentUserName || "You (Co-Host)",
       avatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80",
       videoTrack: localPeer.videoTrack,
       isLocal: true,
