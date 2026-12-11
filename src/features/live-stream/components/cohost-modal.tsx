@@ -679,7 +679,7 @@ export default function CohostModal({
                       try {
                         const res = await liveSocketService.kickCohost(liveId, uId);
                         if (res.success) {
-                          toast.success(`Removed guest ${uName}.`);
+                          toast.success(`Removed  ${uName}.`);
                           onUpdateCohosts(cohosts.filter((c) => String(c.userId) !== String(uId)));
                           setInvitedUserIds((prev) => {
                             const next = new Set(prev);
