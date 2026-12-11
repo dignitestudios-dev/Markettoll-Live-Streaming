@@ -223,6 +223,18 @@ export default function HomeView() {
         if (hostId) {
           sessionStorage.setItem(`live_host_id_${liveId}`, typeof hostId === "string" ? hostId : hostId._id);
         }
+        const joinedPoster =
+          res?.data?.live?.posterImage ||
+          res?.data?.live?.thumbnail ||
+          activeStreamModal?.thumbnail ||
+          "";
+        if (typeof joinedPoster === "string" && joinedPoster.trim()) {
+          try {
+            sessionStorage.setItem(`live_thumbnail_${liveId}`, joinedPoster.trim());
+          } catch {
+            // ignore storage quota errors
+          }
+        }
         // Persist products from joinLive socket response
         const liveProducts = res?.data?.live?.products || res?.data?.products;
         if (Array.isArray(liveProducts) && liveProducts.length > 0) {

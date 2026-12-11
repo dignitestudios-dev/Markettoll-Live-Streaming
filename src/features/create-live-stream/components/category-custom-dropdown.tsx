@@ -2,8 +2,7 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import { useProductCategoriesQuery } from "../api/product-categories.queries";
-import { IoIosArrowDown, IoMdCheckmark } from "react-icons/io";
-import { IoSearchOutline, IoFolderOpenOutline } from "react-icons/io5";
+import { ChevronDown, Check, Search, Folder } from "lucide-react";
 
 interface CategoryCustomDropdownProps {
   value: string;
@@ -51,12 +50,12 @@ export default function CategoryCustomDropdown({
       <button
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
-        className={`w-full h-[52px] px-4 rounded-[16px] bg-white border text-sm text-left flex items-center justify-between transition-all cursor-pointer ${
+        className={`w-full h-[46px] px-3.5 rounded-[12px] bg-white border text-[13.5px] text-left flex items-center justify-between shadow-[inset_0_1px_2px_rgba(15,23,42,0.02)] transition-all cursor-pointer ${
           error
-            ? "border-red-400 focus:border-red-500 focus:ring-1 focus:ring-red-400"
+            ? "border-red-400 focus:border-red-500 focus:ring-[3px] focus:ring-red-400/15"
             : isOpen
-            ? "border-[#003DAC] ring-2 ring-[#003DAC]/10"
-            : "border-gray-200/90 hover:border-gray-300"
+            ? "border-[#0078E8] ring-[3px] ring-[#0078E8]/12"
+            : "border-[#DCE5F2] hover:border-[#C5D5EA]"
         }`}
       >
         <div className="flex items-center gap-2.5 overflow-hidden">
@@ -64,31 +63,35 @@ export default function CategoryCustomDropdown({
             <img
               src={selectedCategory.image}
               alt={selectedCategory.name}
-              className="w-6 h-6 rounded-md object-cover border border-gray-100 flex-shrink-0"
+              className="w-5 h-5 rounded-md object-cover border border-gray-100 shrink-0"
             />
           ) : (
-            <IoFolderOpenOutline className="text-gray-400 text-lg flex-shrink-0" />
+            <Folder
+              className="w-[17px] h-[17px] text-[#5B6B82] shrink-0"
+              strokeWidth={1.9}
+            />
           )}
 
           <span
-            className={`truncate font-medium ${
-              value ? "text-gray-800" : "text-gray-400"
+            className={`truncate ${
+              value ? "text-[#0F1E3A] font-medium" : "text-[#475569] font-normal"
             }`}
           >
             {value || "Select Category"}
           </span>
         </div>
 
-        <IoIosArrowDown
-          className={`text-gray-500 text-base transition-transform duration-200 flex-shrink-0 ${
-            isOpen ? "rotate-180 text-[#003DAC]" : ""
+        <ChevronDown
+          className={`w-[18px] h-[18px] text-[#334155] transition-transform duration-200 shrink-0 ${
+            isOpen ? "rotate-180 text-[#0B57D0]" : ""
           }`}
+          strokeWidth={2}
         />
       </button>
 
       {/* Custom Dropdown Menu Panel */}
       {isOpen && (
-        <div className="absolute left-0 right-0 top-[60px] z-50 p-2.5 bg-white border border-gray-100/90 rounded-[20px] shadow-2xl animate-in fade-in zoom-in-95 duration-150">
+        <div className="absolute left-0 right-0 top-[54px] z-50 p-2 bg-white border border-[#E2ECFA] rounded-[16px] shadow-[0_14px_36px_-8px_rgba(15,43,102,0.16)]">
           {/* Search Filter Input (if categories > 4) */}
           {categories.length > 4 && (
             <div className="relative mb-2">
@@ -97,17 +100,17 @@ export default function CategoryCustomDropdown({
                 placeholder="Search category..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full h-9 pl-9 pr-3 rounded-xl bg-gray-50 border border-gray-200 text-xs text-gray-800 placeholder:text-gray-400 outline-none focus:border-[#0098EA] transition-all"
+                className="w-full h-9 pl-9 pr-3 rounded-[10px] bg-[#F8FAFD] border border-[#DCE5F2] text-xs text-[#1E293B] placeholder:text-[#7C8BA1] outline-none focus:border-[#0078E8] focus:bg-white transition-all"
               />
-              <IoSearchOutline className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm pointer-events-none" />
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#64748B] pointer-events-none" />
             </div>
           )}
 
           {/* Categories List */}
-          <div className="max-h-[220px] overflow-y-auto flex flex-col gap-1 pr-1 custom-scrollbar">
+          <div className="max-h-[220px] overflow-y-auto flex flex-col gap-0.5 pr-0.5">
             {isLoading ? (
-              <div className="p-4 text-center text-xs font-medium text-gray-400 flex items-center justify-center gap-2">
-                <div className="w-4 h-4 border-2 border-[#0098EA] border-t-transparent rounded-full animate-spin" />
+              <div className="p-4 text-center text-xs font-medium text-[#64748B] flex items-center justify-center gap-2">
+                <div className="w-4 h-4 border-2 border-[#0078E8] border-t-transparent rounded-full animate-spin" />
                 Loading categories...
               </div>
             ) : filteredCategories.length > 0 ? (
@@ -118,10 +121,10 @@ export default function CategoryCustomDropdown({
                     key={cat._id}
                     type="button"
                     onClick={() => handleSelect(cat.name)}
-                    className={`w-full px-3 py-2.5 rounded-xl text-xs font-medium text-left flex items-center justify-between transition-colors cursor-pointer ${
+                    className={`w-full px-3 py-2.5 rounded-[10px] text-[13px] text-left flex items-center justify-between transition-colors cursor-pointer ${
                       isSelected
-                        ? "bg-[#003DAC]/10 text-[#003DAC] font-semibold"
-                        : "text-gray-700 hover:bg-gray-50 hover:text-[#0098EA]"
+                        ? "bg-[#E8F2FF] text-[#0B57D0] font-semibold"
+                        : "text-[#334155] font-medium hover:bg-[#F5F9FF] hover:text-[#0B57D0]"
                     }`}
                   >
                     <div className="flex items-center gap-2.5 overflow-hidden">
@@ -129,22 +132,30 @@ export default function CategoryCustomDropdown({
                         <img
                           src={cat.image}
                           alt={cat.name}
-                          className="w-6 h-6 rounded-md object-cover border border-gray-100 flex-shrink-0"
+                          className="w-5 h-5 rounded-md object-cover border border-gray-100 shrink-0"
                         />
                       ) : (
-                        <IoFolderOpenOutline className="text-gray-400 text-base flex-shrink-0" />
+                        <Folder
+                          className={`w-4 h-4 shrink-0 ${
+                            isSelected ? "text-[#0B57D0]" : "text-[#64748B]"
+                          }`}
+                          strokeWidth={1.9}
+                        />
                       )}
                       <span className="truncate">{cat.name}</span>
                     </div>
 
                     {isSelected && (
-                      <IoMdCheckmark className="text-[#003DAC] text-base flex-shrink-0" />
+                      <Check
+                        className="w-4 h-4 text-[#0B57D0] shrink-0"
+                        strokeWidth={2.5}
+                      />
                     )}
                   </button>
                 );
               })
             ) : (
-              <div className="p-4 text-center text-xs text-gray-400">
+              <div className="p-4 text-center text-xs text-[#64748B]">
                 No categories found
               </div>
             )}

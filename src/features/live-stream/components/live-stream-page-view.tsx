@@ -37,6 +37,33 @@ export function resolveProductId(p: any): string {
   );
 }
 
+export function extractLivePosterUrl(liveObj: any): string {
+  if (!liveObj || typeof liveObj !== "object") return "";
+  const candidates = [
+    liveObj.posterImage,
+    liveObj.thumbnail,
+    liveObj.thumbnailUrl,
+    liveObj.coverImage,
+    liveObj.image,
+    liveObj.poster,
+    liveObj.banner,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.trim() !== "") {
+      return candidate.trim();
+    }
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      typeof candidate.url === "string" &&
+      candidate.url.trim() !== ""
+    ) {
+      return candidate.url.trim();
+    }
+  }
+  return "";
+}
+
 export default function LiveStreamPageView() {
   const router = useRouter();
   const params = useParams();
@@ -67,8 +94,46 @@ export default function LiveStreamPageView() {
   }, [actualLiveId]);
   const [isLiveEnded, setIsLiveEnded] = useState<boolean>(false);
   const [hostUserId, setHostUserId] = useState<string | undefined>(undefined);
-  const [streamThumbnail, setStreamThumbnail] = useState<string>("");
+  const [streamThumbnail, setStreamThumbnail] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const byLiveId =
+          sessionStorage.getItem(`live_thumbnail_${liveId}`) ||
+          localStorage.getItem(`live_thumbnail_${liveId}`);
+        if (byLiveId && byLiveId.trim()) return byLiveId.trim();
+
+        const draftRaw =
+          sessionStorage.getItem("draft_live_stream") ||
+          localStorage.getItem("draft_live_stream");
+        if (draftRaw) {
+          const parsed = JSON.parse(draftRaw);
+          const draftPoster = extractLivePosterUrl(parsed);
+          if (draftPoster) return draftPoster;
+        }
+      } catch {
+        // ignore storage parse issues
+      }
+    }
+    return "";
+  });
   const [streamTitle, setStreamTitle] = useState<string>("");
+
+  const persistAndSetPoster = (posterUrl?: string, targetId?: string) => {
+    const cleaned = typeof posterUrl === "string" ? posterUrl.trim() : "";
+    if (!cleaned) return;
+    setStreamThumbnail(cleaned);
+    if (typeof window !== "undefined") {
+      const keyId = targetId || actualLiveIdRef.current || liveId;
+      if (keyId) {
+        try {
+          sessionStorage.setItem(`live_thumbnail_${keyId}`, cleaned);
+          localStorage.setItem(`live_thumbnail_${keyId}`, cleaned);
+        } catch {
+          // ignore storage quota errors for large data URLs
+        }
+      }
+    }
+  };
 
   // Co-host state: viewer becomes cohost after accepting invitation
   const [isCohost, setIsCohost] = useState<boolean>(false);
@@ -88,24 +153,37 @@ export default function LiveStreamPageView() {
     return [];
   });
 
-  // 1. Read draft live stream info from sessionStorage
+  // 1. Read draft / cached live stream info from storage
   useEffect(() => {
     if (typeof window !== "undefined") {
       try {
-        const stored = sessionStorage.getItem("draft_live_stream");
+        const cachedByLiveId =
+          sessionStorage.getItem(`live_thumbnail_${liveId}`) ||
+          localStorage.getItem(`live_thumbnail_${liveId}`);
+        if (cachedByLiveId && cachedByLiveId.trim()) {
+          setStreamThumbnail(cachedByLiveId.trim());
+        }
+
+        const stored =
+          sessionStorage.getItem("draft_live_stream") ||
+          localStorage.getItem("draft_live_stream");
         if (stored) {
           const parsed = JSON.parse(stored);
-          if (parsed.thumbnail) setStreamThumbnail(parsed.thumbnail);
+          const draftPoster = extractLivePosterUrl(parsed);
+          if (draftPoster && !cachedByLiveId) {
+            persistAndSetPoster(draftPoster, liveId);
+          }
           if (parsed.title) setStreamTitle(parsed.title);
           if (Array.isArray(parsed.products) && parsed.products.length > 0) {
             setSocketProducts((prev) => (prev.length === 0 ? parsed.products : prev));
           }
         }
       } catch (err) {
-        console.warn("Could not read draft_live_stream from sessionStorage:", err);
+        console.warn("Could not read draft_live_stream from storage:", err);
       }
     }
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveId]);
 
   // Auto-redirect to active stream if on base /live-stream without id
   useEffect(() => {
@@ -145,8 +223,9 @@ export default function LiveStreamPageView() {
             router.replace(`/live-stream/${currentLive._id}`);
           }
         }
-        if (currentLive.thumbnail) {
-          setStreamThumbnail(currentLive.thumbnail);
+        const resolvedPoster = extractLivePosterUrl(currentLive);
+        if (resolvedPoster) {
+          persistAndSetPoster(resolvedPoster, currentLive._id || liveId);
         }
         if (currentLive.title) {
           setStreamTitle(currentLive.title);
@@ -552,6 +631,10 @@ export default function LiveStreamPageView() {
             const res = Array.isArray(rawRes) ? rawRes[0] : rawRes;
             token = res?.data?.token || res?.token || "";
             const liveObj = res?.data?.live || res?.live;
+            const hostJoinPoster = extractLivePosterUrl(liveObj);
+            if (hostJoinPoster) {
+              persistAndSetPoster(hostJoinPoster, liveObj?._id || liveId);
+            }
             if (liveObj?.products && Array.isArray(liveObj.products)) {
               setSocketProducts(liveObj.products);
               if (typeof window !== "undefined") {
@@ -626,8 +709,9 @@ export default function LiveStreamPageView() {
             if (liveObj?._id) {
               setActualLiveId(liveObj._id);
             }
-            if (liveObj?.thumbnail) {
-              setStreamThumbnail(liveObj.thumbnail);
+            const viewerJoinPoster = extractLivePosterUrl(liveObj);
+            if (viewerJoinPoster) {
+              persistAndSetPoster(viewerJoinPoster, liveObj?._id || liveId);
             }
             if (liveObj?.title) {
               setStreamTitle(liveObj.title);
@@ -717,6 +801,8 @@ export default function LiveStreamPageView() {
         localStorage.removeItem(`hms_token_${liveId}`);
         sessionStorage.removeItem(`host_mic_${liveId}`);
         sessionStorage.removeItem(`host_camera_${liveId}`);
+        sessionStorage.removeItem(`live_thumbnail_${liveId}`);
+        localStorage.removeItem(`live_thumbnail_${liveId}`);
       }
       queryClient.invalidateQueries({ queryKey: ["lives"] });
       queryClient.refetchQueries({ queryKey: ["lives"] });
@@ -753,6 +839,10 @@ export default function LiveStreamPageView() {
         if (!params?.id || params.id !== streamLiveId) {
           router.replace(`/live-stream/${streamLiveId}`);
         }
+      }
+      const reconnectedPoster = extractLivePosterUrl(liveData);
+      if (reconnectedPoster) {
+        persistAndSetPoster(reconnectedPoster, streamLiveId);
       }
       if (liveData?.host) {
         const hId = typeof liveData.host === "string" ? liveData.host : liveData.host?._id || liveData.host?.id;
@@ -815,6 +905,11 @@ export default function LiveStreamPageView() {
         if (!params?.id || params.id !== streamLiveId) {
           router.replace(`/live-stream/${streamLiveId}`);
         }
+      }
+
+      const genericReconnectPoster = extractLivePosterUrl(liveData);
+      if (genericReconnectPoster) {
+        persistAndSetPoster(genericReconnectPoster, streamLiveId);
       }
 
       if (liveData?.products && Array.isArray(liveData.products)) {
@@ -1325,6 +1420,10 @@ export default function LiveStreamPageView() {
         localStorage.removeItem(`hms_token_${targetLiveId}`);
         sessionStorage.removeItem(`host_mic_${liveId}`);
         sessionStorage.removeItem(`host_camera_${liveId}`);
+        sessionStorage.removeItem(`live_thumbnail_${liveId}`);
+        localStorage.removeItem(`live_thumbnail_${liveId}`);
+        sessionStorage.removeItem(`live_thumbnail_${targetLiveId}`);
+        localStorage.removeItem(`live_thumbnail_${targetLiveId}`);
       }
       queryClient.invalidateQueries({ queryKey: ["lives"] });
       queryClient.refetchQueries({ queryKey: ["lives"] });
@@ -1574,14 +1673,20 @@ export default function LiveStreamPageView() {
                 isMirrored={true}
                 cohosts={cohosts}
                 isLiveEnded={isLiveEnded}
+                posterImage={streamThumbnail}
                 thumbnailUrl={streamThumbnail}
                 onToggleMic={async () => {
                   if (isHost || isCohost) {
                     const nextState = !isMicOn;
+                    setIsMicOn(nextState);
+                    if (typeof window !== "undefined") {
+                      sessionStorage.setItem(`host_mic_${liveId}`, nextState ? "true" : "false");
+                    }
                     try {
-                      await hmsActions.setLocalAudioEnabled(nextState);
+                      if (isHMSConnected) {
+                        await hmsActions.setLocalAudioEnabled(nextState);
+                      }
                       liveSocketService.selfMute(liveId, !nextState);
-                      setIsMicOn(nextState);
                     } catch (err) {
                       console.warn("Failed to toggle local audio:", err);
                     }
@@ -1590,9 +1695,14 @@ export default function LiveStreamPageView() {
                 onToggleCamera={async () => {
                   if (isHost || isCohost) {
                     const nextState = !isCameraOn;
+                    setIsCameraOn(nextState);
+                    if (typeof window !== "undefined") {
+                      sessionStorage.setItem(`host_camera_${liveId}`, nextState ? "true" : "false");
+                    }
                     try {
-                      await hmsActions.setLocalVideoEnabled(nextState);
-                      setIsCameraOn(nextState);
+                      if (isHMSConnected) {
+                        await hmsActions.setLocalVideoEnabled(nextState);
+                      }
                     } catch (err) {
                       console.warn("Failed to toggle local video:", err);
                     }

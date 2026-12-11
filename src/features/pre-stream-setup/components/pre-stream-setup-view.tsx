@@ -7,6 +7,7 @@ import { toast } from "react-toastify";
 import VideoPreviewCard from "./video-preview-card";
 import StreamStatusCard from "./stream-status-card";
 import { liveSocketService } from "@/features/live-stream/services/live-socket.service";
+import queryClient from "@/lib/query-client";
 
 export default function PreStreamSetupView() {
   const router = useRouter();
@@ -31,13 +32,19 @@ export default function PreStreamSetupView() {
 
     if (typeof window !== "undefined") {
       try {
-        const stored = sessionStorage.getItem("draft_live_stream");
+        const stored =
+          sessionStorage.getItem("draft_live_stream") ||
+          localStorage.getItem("draft_live_stream");
         if (stored) {
           const parsed = JSON.parse(stored);
-          setDraftData((prev) => ({ ...prev, ...parsed }));
+          setDraftData((prev) => ({
+            ...prev,
+            ...parsed,
+            thumbnail: parsed.posterImage || parsed.thumbnail || prev.thumbnail,
+          }));
         }
       } catch (err) {
-        console.warn("Could not read draft_live_stream from sessionStorage:", err);
+        console.warn("Could not read draft_live_stream from storage:", err);
       }
     }
   }, []);
@@ -72,9 +79,7 @@ export default function PreStreamSetupView() {
       const description = draftData.description || "Live shopping broadcast session";
       const category = draftData.category || "General";
       const products = draftData.products || [];
-      const thumbnail =
-        draftData.thumbnail ||
-        "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=800&q=80";
+      const thumbnail = draftData.thumbnail || "";
 
       const res = await liveSocketService.createLive({
         title,
@@ -105,12 +110,26 @@ export default function PreStreamSetupView() {
         sessionStorage.setItem("current_host_live_id", liveId);
         sessionStorage.setItem(`host_mic_${liveId}`, isMicOn ? "true" : "false");
         sessionStorage.setItem(`host_camera_${liveId}`, isCameraOn ? "true" : "false");
+        const createdLiveObj = res.data?.live;
+        const resolvedPoster =
+          createdLiveObj?.posterImage ||
+          createdLiveObj?.thumbnail ||
+          thumbnail;
+        if (resolvedPoster && typeof resolvedPoster === "string") {
+          try {
+            sessionStorage.setItem(`live_thumbnail_${liveId}`, resolvedPoster);
+            localStorage.setItem(`live_thumbnail_${liveId}`, resolvedPoster);
+          } catch {
+            // ignore storage quota errors
+          }
+        }
         const createdProducts = res.data?.live?.products || products || [];
         if (createdProducts.length > 0) {
           sessionStorage.setItem(`live_products_${liveId}`, JSON.stringify(createdProducts));
         }
       }
 
+      queryClient.invalidateQueries({ queryKey: ["lives"] });
       router.push(`/live-stream/${liveId}`);
     } catch (error: any) {
       console.error("Failed to start live stream:", error);

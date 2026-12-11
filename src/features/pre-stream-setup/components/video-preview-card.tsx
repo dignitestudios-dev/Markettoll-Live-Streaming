@@ -112,23 +112,45 @@ export default function VideoPreviewCard({
       />
 
       {/* Presenter Poster Fallback (Displayed when webcam stream is not active or camera is off) */}
-      {(!isCameraOn || !streamActive) && (
-        <div className="relative w-full h-full">
-          <img
-            src={posterImage || "/images/pre-stream-presenter.png"}
-            alt="Stream Presenter Preview"
-            className="w-full h-full object-cover rounded-[24px]"
-            style={{ imageRendering: "auto" }}
-          />
-          {!isCameraOn && (
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <div className="w-12 h-12 rounded-full bg-black/60 border border-white/15 flex items-center justify-center text-white shadow-lg">
-                <VideoOff className="w-6 h-6" />
-              </div>
-            </div>
-          )}
+      
+{(!isCameraOn || !streamActive) && (
+  <div className="relative w-full h-full rounded-[24px] overflow-hidden bg-slate-900 flex items-center justify-center">
+
+    {posterImage ? (
+      <img
+        src={posterImage}
+        alt="Stream Preview"
+        className="w-full h-full object-cover"
+        style={{ imageRendering: "auto" }}
+      />
+    ) : (
+      <div className="flex flex-col items-center justify-center text-center gap-3 px-4">
+        <div className="w-16 h-16 rounded-full bg-white/10 border border-white/10 flex items-center justify-center">
+          <VideoOff className="w-7 h-7 text-slate-300" />
         </div>
-      )}
+
+        <div>
+          <p className="text-white text-base font-semibold">
+            {isCameraOn ? "Preview Unavailable" : "Camera is Off"}
+          </p>
+          <p className="text-sm text-slate-400 mt-1">
+            {isCameraOn
+              ? "Your camera preview is currently unavailable."
+              : "Turn on your camera to start previewing."}
+          </p>
+        </div>
+      </div>
+    )}
+
+    {posterImage && !isCameraOn && (
+      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+        <div className="w-12 h-12 rounded-full bg-black/60 border border-white/15 flex items-center justify-center text-white shadow-lg">
+          <VideoOff className="w-6 h-6" />
+        </div>
+      </div>
+    )}
+  </div>
+)}
 
       {/* Bottom Floating Control Bar (Mic & Camera Toggles) */}
       <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 bg-black/50 backdrop-blur-md px-4 py-2 rounded-full border border-white/15 shadow-xl select-none">

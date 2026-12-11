@@ -19,7 +19,7 @@ export default function GlobalLiveReconnectListener() {
     const parseLiveIdAndData = (rawRes: any) => {
       const res = Array.isArray(rawRes) ? rawRes[0] : rawRes;
       const resData = res?.data || res;
-      if (!resData) return { liveId: "", token: "", hostId: "", role: "" };
+      if (!resData) return { liveId: "", token: "", hostId: "", role: "", poster: "" };
 
       const liveId =
         resData?.live?._id ||
@@ -51,11 +51,24 @@ export default function GlobalLiveReconnectListener() {
         typeof host === "object" ? host?._id || host?.id : typeof host === "string" ? host : "";
       const role = String(resData?.role || resData?.data?.role || res?.role || "").toLowerCase();
 
-      return { liveId: String(liveId), token, hostId, role };
+      const liveObj = resData?.live || resData?.data?.live || res?.live;
+      const rawPoster =
+        liveObj?.posterImage ||
+        liveObj?.thumbnail ||
+        liveObj?.coverImage ||
+        "";
+      const poster =
+        typeof rawPoster === "string"
+          ? rawPoster
+          : typeof rawPoster?.url === "string"
+          ? rawPoster.url
+          : "";
+
+      return { liveId: String(liveId), token, hostId, role, poster };
     };
 
     const handleHostReconnected = (rawRes: any) => {
-      const { liveId, token, hostId } = parseLiveIdAndData(rawRes);
+      const { liveId, token, hostId, poster } = parseLiveIdAndData(rawRes);
       if (!liveId) return;
 
       if (typeof window !== "undefined") {
@@ -67,6 +80,14 @@ export default function GlobalLiveReconnectListener() {
         }
         if (hostId) {
           sessionStorage.setItem(`live_host_id_${liveId}`, hostId);
+        }
+        if (poster) {
+          try {
+            sessionStorage.setItem(`live_thumbnail_${liveId}`, poster);
+            localStorage.setItem(`live_thumbnail_${liveId}`, poster);
+          } catch {
+            // ignore storage quota errors
+          }
         }
       }
 
@@ -85,7 +106,7 @@ export default function GlobalLiveReconnectListener() {
     };
 
     const handleReconnected = (rawRes: any) => {
-      const { liveId, token, role } = parseLiveIdAndData(rawRes);
+      const { liveId, token, role, poster } = parseLiveIdAndData(rawRes);
       if (!liveId) return;
 
       const isHostRole = role === "host" || role === "broadcaster";
@@ -104,6 +125,14 @@ export default function GlobalLiveReconnectListener() {
         if (token) {
           sessionStorage.setItem(`hms_token_${liveId}`, token);
           localStorage.setItem(`hms_token_${liveId}`, token);
+        }
+        if (poster) {
+          try {
+            sessionStorage.setItem(`live_thumbnail_${liveId}`, poster);
+            localStorage.setItem(`live_thumbnail_${liveId}`, poster);
+          } catch {
+            // ignore storage quota errors
+          }
         }
       }
 

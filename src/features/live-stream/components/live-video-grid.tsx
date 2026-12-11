@@ -34,6 +34,7 @@ interface LiveVideoGridProps {
   onToggleMic: () => void;
   onToggleCamera?: () => void;
   isLiveEnded?: boolean;
+  posterImage?: string;
   thumbnailUrl?: string;
 }
 
@@ -81,12 +82,20 @@ export default function LiveVideoGrid({
   onToggleMic,
   onToggleCamera,
   isLiveEnded = false,
+  posterImage,
   thumbnailUrl,
 }: LiveVideoGridProps) {
   const hostVideoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const [streamActive, setStreamActive] = useState(false);
+  const [posterLoadFailed, setPosterLoadFailed] = useState(false);
+
+  const resolvedPosterImage = (posterImage || thumbnailUrl || "").trim();
+
+  useEffect(() => {
+    setPosterLoadFailed(false);
+  }, [resolvedPosterImage]);
 
   // 100ms SDK Hooks
   const hmsActions = useHMSActions();
@@ -121,29 +130,31 @@ export default function LiveVideoGrid({
   // isPublisher: host OR cohost — these roles can publish media
   const isPublisher = isHost || isCohost;
 
-  // Sync mic state with 100ms room actions for Host AND Co-host
+  // Sync initial mic state with 100ms room actions on connection for Host AND Co-host
   useEffect(() => {
     if (isConnected) {
       if (isPublisher) {
-        hmsActions.setLocalAudioEnabled(isMicOn);
+        hmsActions.setLocalAudioEnabled(isMicOn).catch(() => {});
       } else {
         // VIEWER RULE: Never publish audio for normal viewer
-        hmsActions.setLocalAudioEnabled(false);
+        hmsActions.setLocalAudioEnabled(false).catch(() => {});
       }
     }
-  }, [isConnected, isMicOn, isPublisher, hmsActions]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isConnected, isPublisher, hmsActions]);
 
-  // Sync camera state with 100ms room actions for Host AND Co-host
+  // Sync initial camera state with 100ms room actions on connection for Host AND Co-host
   useEffect(() => {
     if (isConnected) {
       if (isPublisher) {
-        hmsActions.setLocalVideoEnabled(isCameraOn);
+        hmsActions.setLocalVideoEnabled(isCameraOn).catch(() => {});
       } else {
         // VIEWER RULE: Never publish video for normal viewer
-        hmsActions.setLocalVideoEnabled(false);
+        hmsActions.setLocalVideoEnabled(false).catch(() => {});
       }
     }
-  }, [isConnected, isCameraOn, isPublisher, hmsActions]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isConnected, isPublisher, hmsActions]);
 
   // Fallback WebRTC mediaStream setup when 100ms room is disconnected or offline (Publisher only)
   useEffect(() => {
@@ -197,6 +208,7 @@ export default function LiveVideoGrid({
   useEffect(() => {
     if (isPublisher && !isConnected && hostVideoRef.current && mediaStreamRef.current && isCameraOn) {
       hostVideoRef.current.srcObject = mediaStreamRef.current;
+      hostVideoRef.current.play().catch(() => {});
     }
   }, [streamActive, isCameraOn, isConnected, isPublisher]);
 
@@ -287,9 +299,13 @@ export default function LiveVideoGrid({
   // Retrieve host's HMS video track (for viewers watching the host)
   const hostVideoTrack = useHMSStore(selectVideoTrackByPeerID(hostPeer?.id));
 
-  // Determine if host video is actively streaming (camera ON)
+  // Determine if host video is actively streaming (camera ON and video track enabled)
   const isHostCameraStreaming = isHost
-    ? isCameraOn
+    ? Boolean(
+        isCameraOn &&
+          localPeerVideoTrack &&
+          localPeerVideoTrack.enabled !== false
+      )
     : Boolean(
         (hostVideoTrack && hostVideoTrack.enabled !== false) ||
         (hostPeer && hostPeer.videoTrack && hostVideoTrack?.enabled !== false)
@@ -297,7 +313,7 @@ export default function LiveVideoGrid({
 
   // Active main track ID: Host sees local track; Viewer & Co-Host see Host track
   const mainVideoTrackId = isHost
-    ? (isCameraOn ? localPeerVideoTrack?.id || (localPeer as any)?.videoTrack : undefined)
+    ? (isHostCameraStreaming ? localPeerVideoTrack?.id || (localPeer as any)?.videoTrack : undefined)
     : (isHostCameraStreaming ? hostVideoTrack?.id || (hostPeer as any)?.videoTrack : undefined);
 
   return (
@@ -482,9 +498,10 @@ export default function LiveVideoGrid({
           {/* Main Host Live Video Stream (100ms HMS Video or WebRTC direct video) */}
           {mainVideoTrackId && isHostCameraStreaming ? (
             <HMSVideoElement
+              key={mainVideoTrackId}
               trackId={mainVideoTrackId}
               className={`w-full h-full object-contain bg-black transition-opacity duration-300 ${
-                isHost ? "-scale-x-100" : "scale-x-100"
+                isHost && isMirrored ? "-scale-x-100" : "scale-x-100"
               }`}
             />
           ) : isHost && !isConnected && isCameraOn && streamActive ? (
@@ -493,21 +510,26 @@ export default function LiveVideoGrid({
               autoPlay
               playsInline
               muted
-              className={`w-full h-full object-contain bg-black transition-opacity duration-300 `}
+              className={`w-full h-full object-contain bg-black transition-opacity duration-300 ${
+                isMirrored ? "-scale-x-100" : "scale-x-100"
+              }`}
             />
           ) : (
-            /* Fallback Presenter Poster / Thumbnail Image when Camera is OFF or Stream is connecting */
-            <div className="relative w-full h-full">
-              <img
-                src={
-                  thumbnailUrl ||
-                  "https://images.unsplash.com/photo-1483985988355-763728e1935b?auto=format&fit=crop&w=1200&q=80"
-                }
-                alt="Live Stream Presenter Thumbnail"
-                className="w-full h-full object-contain"
-                style={{ imageRendering: "auto" }}
-              />
-              <div className="absolute inset-0 bg-black/40 flex items-center justify-center pointer-events-none">
+            /* Uploaded Stream Poster / Thumbnail Image when Camera is OFF or Stream is connecting */
+            <div className="relative w-full h-full bg-[#0E131E] flex items-center justify-center overflow-hidden">
+              {resolvedPosterImage && !posterLoadFailed && (
+                <img
+                  src={resolvedPosterImage}
+                  alt="Stream Poster"
+                  onError={() => setPosterLoadFailed(true)}
+                  className="max-w-full max-h-full w-full h-full object-contain object-center select-none"
+                />
+              )}
+              <div
+                className={`absolute inset-0 flex items-center justify-center pointer-events-none ${
+                  resolvedPosterImage && !posterLoadFailed ? "bg-black/35" : ""
+                }`}
+              >
                 <span className="text-white/90 text-xs font-semibold px-4 py-2 rounded-full bg-black/70 backdrop-blur-md border border-white/15 shadow-lg flex items-center gap-2">
                   {(isHost ? !isCameraOn : !!hostPeer) ? (
                     <VideoOff className="w-3.5 h-3.5" />

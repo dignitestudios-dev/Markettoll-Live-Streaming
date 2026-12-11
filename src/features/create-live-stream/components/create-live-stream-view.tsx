@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { IoArrowBack } from "react-icons/io5";
+import { ArrowLeft, Radio } from "lucide-react";
 import { toast } from "react-toastify";
 
 import {
@@ -55,16 +55,20 @@ export default function CreateLiveStreamView() {
       }
 
       if (typeof window !== "undefined") {
-        sessionStorage.setItem(
-          "draft_live_stream",
-          JSON.stringify({
-            title: data.title,
-            description: data.description,
-            category: data.category,
-            products: data.selectedProductIds || [],
-            thumbnail: thumbnailUrl,
-          })
-        );
+        const draftPayload = JSON.stringify({
+          title: data.title,
+          description: data.description,
+          category: data.category,
+          products: data.selectedProductIds || [],
+          thumbnail: thumbnailUrl,
+          posterImage: thumbnailUrl,
+        });
+        sessionStorage.setItem("draft_live_stream", draftPayload);
+        try {
+          localStorage.setItem("draft_live_stream", draftPayload);
+        } catch {
+          // ignore localStorage quota errors for large base64 data URLs
+        }
       }
 
       router.push("/pre-stream-setup");
@@ -77,29 +81,42 @@ export default function CreateLiveStreamView() {
   };
 
   return (
-    <div className="w-full min-h-screen py-6 sm:py-10 px-4 sm:px-6 lg:px-8 flex justify-center items-start">
-      <div className="w-full max-w-[1240px] bg-[#F7F7F7] rounded-[30px] p-6 sm:p-10 lg:p-14 shadow-sm border border-gray-200/60 flex flex-col gap-6">
-        {/* Header: Back button, Title & Top Submit Button */}
-        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 pb-4 border-b border-gray-200/80">
-          <div className="flex items-center gap-3">
+    <div className="w-full min-h-screen bg-gradient-to-b from-[#EAF2FD] via-[#F2F7FE] to-[#EAF2FD] py-6 sm:py-8 lg:py-10 px-4 sm:px-6 lg:px-8 flex justify-center items-start">
+      <div className="w-full max-w-[1160px] bg-white/90 backdrop-blur-sm rounded-[28px] p-5 sm:p-7 lg:p-8 shadow-[0_14px_42px_-14px_rgba(15,43,102,0.10)] border border-[#E1ECFB] flex flex-col gap-6">
+        {/* Header: Back button, Title, Subtitle & Top Submit Button */}
+        <div className="flex flex-wrap md:flex-nowrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
             <button
               type="button"
               onClick={() => router.back()}
-              className="flex items-center gap-1.5 text-sm sm:text-base font-semibold text-[#003DAC] hover:underline transition-all cursor-pointer"
+              className="h-[40px] px-4 rounded-full bg-white border border-[#DCE6F5] shadow-[0_2px_8px_rgba(15,43,102,0.06)] hover:bg-[#F5F9FF] hover:border-[#BFD4F2] active:scale-[0.98] text-[14px] font-semibold text-[#0F1E3A] inline-flex items-center gap-2 transition-all cursor-pointer shrink-0"
             >
-              <IoArrowBack className="text-lg" /> Back
+              <ArrowLeft className="w-4 h-4 text-[#0B57D0]" strokeWidth={2.25} />
+              <span>Back</span>
             </button>
 
-            <h1 className="text-xl sm:text-2xl lg:text-[28px] font-bold text-[#003DAC] tracking-tight ml-2">
-              Create Live Stream
-            </h1>
+            <div className="hidden sm:block h-8 w-px bg-[#DDE6F4] shrink-0" />
+
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="text-[#0E74E6] shrink-0">
+                <Radio className="w-6 h-6 sm:w-[26px] sm:h-[26px]" strokeWidth={2.1} />
+              </div>
+              <div className="flex flex-col min-w-0">
+                <h1 className="text-[22px] sm:text-[26px] font-bold text-[#0D1E40] tracking-tight leading-tight">
+                  Create Live Stream
+                </h1>
+                <p className="text-[12.5px] sm:text-[13.5px] text-[#5B6B82] font-normal mt-0.5 leading-snug">
+                  Set up your live stream, add products, and go live to engage with your audience in real time.
+                </p>
+              </div>
+            </div>
           </div>
 
           <button
             type="submit"
             form="create-stream-form"
             disabled={isSubmitting}
-            className="w-full sm:w-auto px-6 h-[42px] sm:h-[46px] bg-[#0098EA] hover:bg-[#0082c9] active:scale-[0.99] text-white text-sm sm:text-base font-bold rounded-full shadow-md hover:shadow-lg transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed shrink-0"
+            className="w-full md:w-auto px-6 sm:px-7 h-[46px] bg-gradient-to-r from-[#1388FF] to-[#0068E1] hover:from-[#0C7DF2] hover:to-[#005CC9] active:scale-[0.99] text-white text-[14.5px] sm:text-[15px] font-semibold rounded-full shadow-[0_8px_20px_-4px_rgba(0,112,235,0.45)] hover:shadow-[0_10px_24px_-4px_rgba(0,112,235,0.55)] transition-all cursor-pointer flex items-center justify-center gap-2.5 disabled:opacity-70 disabled:cursor-not-allowed shrink-0"
           >
             {isSubmitting ? (
               <>
@@ -107,14 +124,17 @@ export default function CreateLiveStreamView() {
                 <span>Creating Stream...</span>
               </>
             ) : (
-              "Start Live Stream"
+              <>
+                <Radio className="w-[18px] h-[18px] text-white" strokeWidth={2.2} />
+                <span>Start Live Stream</span>
+              </>
             )}
           </button>
         </div>
 
         {/* Live Stream Form */}
-        <form id="create-stream-form" onSubmit={handleSubmit(onSubmit)} className="w-full flex flex-col gap-8">
-          {/* Stream Info (Title, Description, Category, Thumbnail) */}
+        <form id="create-stream-form" onSubmit={handleSubmit(onSubmit)} className="w-full flex flex-col gap-6">
+          {/* Stream Info (Two-Column: Stream Details & Thumbnail) */}
           <StreamInfoForm
             register={register}
             errors={errors}
@@ -134,24 +154,6 @@ export default function CreateLiveStreamView() {
               />
             )}
           />
-
-          {/* Submit Button */}
-          {/* <div className="w-full flex justify-center pt-6">
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="w-full sm:w-[420px] h-[52px] bg-[#0098EA] hover:bg-[#0082c9] active:scale-[0.99] text-white text-base font-bold rounded-full shadow-md hover:shadow-lg transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed"
-            >
-              {isSubmitting ? (
-                <>
-                  <ButtonLoader size={20} className="text-white" />
-                  Creating Stream...
-                </>
-              ) : (
-                "Start Live Stream"
-              )}
-            </button>
-          </div> */}
         </form>
       </div>
     </div>
