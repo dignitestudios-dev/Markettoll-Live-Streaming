@@ -353,10 +353,10 @@ export default function HomeView() {
                 <span className="bg-[#FF3B30] text-white text-xs font-black px-3 py-1 rounded-full uppercase tracking-wider animate-pulse">
                   🔴 LIVE NOW
                 </span>
-                <span className="bg-black/60 text-white text-xs font-medium px-2.5 py-1 rounded-full flex items-center gap-1">
+                {/* <span className="bg-black/60 text-white text-xs font-medium px-2.5 py-1 rounded-full flex items-center gap-1">
                   <Eye className="w-3.5 h-3.5" />
                   {activeStreamModal.viewerCount}
-                </span>
+                </span> */}
               </div>
 
               <div className="absolute bottom-4 left-4 right-4 text-white">
