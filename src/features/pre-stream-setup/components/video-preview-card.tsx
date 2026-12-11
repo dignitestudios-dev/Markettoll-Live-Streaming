@@ -22,6 +22,16 @@ export default function VideoPreviewCard({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const [streamActive, setStreamActive] = useState<boolean>(false);
+  const [posterError, setPosterError] = useState<boolean>(false);
+
+  const validPosterImage =
+    posterImage && posterImage.trim() !== "" && !posterError
+      ? posterImage.trim()
+      : "";
+
+  useEffect(() => {
+    setPosterError(false);
+  }, [posterImage]);
 
   // Initialize camera stream when isCameraOn is true
   useEffect(() => {
@@ -114,18 +124,19 @@ export default function VideoPreviewCard({
       {/* Presenter Poster Fallback (Displayed when webcam stream is not active or camera is off) */}
       
 {(!isCameraOn || !streamActive) && (
-  <div className="relative w-full h-full rounded-[24px] overflow-hidden bg-slate-900 flex items-center justify-center">
+  <div className="relative w-full h-full rounded-[24px] overflow-hidden bg-gradient-to-br from-[#0D1628] via-[#132342] to-[#0E172A] flex items-center justify-center">
 
-    {posterImage ? (
+    {validPosterImage ? (
       <img
-        src={posterImage}
+        src={validPosterImage}
         alt="Stream Preview"
+        onError={() => setPosterError(true)}
         className="w-full h-full object-cover"
         style={{ imageRendering: "auto" }}
       />
     ) : (
       <div className="flex flex-col items-center justify-center text-center gap-3 px-4">
-        <div className="w-16 h-16 rounded-full bg-white/10 border border-white/10 flex items-center justify-center">
+        <div className="w-16 h-16 rounded-full bg-white/10 border border-white/15 flex items-center justify-center shadow-inner">
           <VideoOff className="w-7 h-7 text-slate-300" />
         </div>
 
@@ -142,7 +153,7 @@ export default function VideoPreviewCard({
       </div>
     )}
 
-    {posterImage && !isCameraOn && (
+    {validPosterImage && !isCameraOn && (
       <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
         <div className="w-12 h-12 rounded-full bg-black/60 border border-white/15 flex items-center justify-center text-white shadow-lg">
           <VideoOff className="w-6 h-6" />

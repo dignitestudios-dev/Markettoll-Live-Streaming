@@ -1,8 +1,8 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { LiveStream } from "../types/home.types";
-import { Eye, Clock } from "lucide-react";
+import { Eye, Clock, Radio } from "lucide-react";
 
 interface LiveStreamCardProps {
   stream: LiveStream;
@@ -13,6 +13,21 @@ export default function LiveStreamCard({
   stream,
   onCardClick,
 }: LiveStreamCardProps) {
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setThumbFailed(false);
+  }, [stream.thumbnail]);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [stream.streamerAvatar]);
+
+  const hasValidThumbnail = Boolean(stream.thumbnail && stream.thumbnail.trim() !== "" && !thumbFailed);
+  const hasValidAvatar = Boolean(stream.streamerAvatar && stream.streamerAvatar.trim() !== "" && !avatarFailed);
+  const hostInitial = (stream.streamerName || "H").trim().charAt(0).toUpperCase() || "H";
+
   return (
     <div
       onClick={() => onCardClick?.(stream)}
@@ -21,11 +36,25 @@ export default function LiveStreamCard({
       <div>
         {/* Main Cover Image Section (Height ~183.8px) */}
         <div className="relative h-[183.8px] w-full bg-gray-100 overflow-hidden">
-          <img
-            src={stream.thumbnail}
-            alt={stream.title}
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
-          />
+          {hasValidThumbnail ? (
+            <img
+              src={stream.thumbnail}
+              alt={stream.title}
+              onError={() => setThumbFailed(true)}
+              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
+            />
+          ) : (
+            <div className="w-full h-full bg-gradient-to-br from-[#0B1933] via-[#11326E] to-[#0078D4] flex flex-col items-center justify-center gap-2 relative overflow-hidden">
+              <div className="absolute -top-10 -right-10 w-32 h-32 rounded-full bg-cyan-400/15 blur-2xl pointer-events-none" />
+              <div className="absolute -bottom-10 -left-10 w-32 h-32 rounded-full bg-blue-500/20 blur-2xl pointer-events-none" />
+              <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-xs border border-white/20 flex items-center justify-center shadow-lg group-hover:scale-105 transition-transform duration-300">
+                <Radio className="w-6 h-6 text-white" />
+              </div>
+              <span className="text-[11px] font-semibold text-white/80 tracking-wide">
+                Live Broadcast
+              </span>
+            </div>
+          )}
           
           {/* Gradient Overlay */}
           <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/10 to-transparent pointer-events-none z-[1]" />
@@ -39,10 +68,10 @@ export default function LiveStreamCard({
             </div>
 
             {/* Viewer Count Tag */}
-            <div className="flex items-center gap-[4px] bg-black/50 backdrop-blur-xs text-white text-[12px] font-semibold px-[8px] py-[4px] rounded-full shadow-xs">
+            {/* <div className="flex items-center gap-[4px] bg-black/50 backdrop-blur-xs text-white text-[12px] font-semibold px-[8px] py-[4px] rounded-full shadow-xs">
               <Eye className="w-[12px] h-[12px] text-white" />
               <span>{stream.viewerCount}</span>
-            </div>
+            </div> */}
           </div>
 
           {/* Bottom-Left: Duration Tag */}
@@ -58,11 +87,18 @@ export default function LiveStreamCard({
           <div className="flex items-center gap-[12px] mb-2.5">
             {/* Avatar with Live Indicator */}
             <div className="relative w-[40px] h-[40px] flex-shrink-0">
-              <img
-                src={stream.streamerAvatar}
-                alt={stream.streamerName}
-                className="w-[40px] h-[40px] object-cover rounded-full border-[1.11px] border-[#00A9E0]/30"
-              />
+              {hasValidAvatar ? (
+                <img
+                  src={stream.streamerAvatar}
+                  alt={stream.streamerName}
+                  onError={() => setAvatarFailed(true)}
+                  className="w-[40px] h-[40px] object-cover rounded-full border-[1.11px] border-[#00A9E0]/30"
+                />
+              ) : (
+                <div className="w-[40px] h-[40px] rounded-full bg-gradient-to-br from-[#0078E8] to-[#003DAC] text-white font-bold text-sm flex items-center justify-center border-[1.11px] border-[#00A9E0]/30">
+                  {hostInitial}
+                </div>
+              )}
               <span className="absolute bottom-0 right-0 w-[14px] h-[14px] bg-[#FF3B30] border-[1.11px] border-white rounded-full z-10" />
             </div>
 
@@ -100,12 +136,16 @@ export default function LiveStreamCard({
                       key={product.id}
                       className="flex flex-col gap-1 min-w-0 group/prod"
                     >
-                      <div className="relative aspect-square w-full rounded-[8px] bg-gray-100 border border-gray-100 overflow-hidden">
-                        <img
-                          src={product.image}
-                          alt={product.title || "product"}
-                          className="w-full h-full object-cover group-hover/prod:scale-105 transition-transform duration-300"
-                        />
+                      <div className="relative aspect-square w-full rounded-[8px] bg-gray-100 border border-gray-100 overflow-hidden flex items-center justify-center">
+                        {product.image ? (
+                          <img
+                            src={product.image}
+                            alt={product.title || "product"}
+                            className="w-full h-full object-cover group-hover/prod:scale-105 transition-transform duration-300"
+                          />
+                        ) : (
+                          <span className="text-[8px] text-gray-400 font-medium">No Image</span>
+                        )}
                         {product.discount && (
                           <span className="absolute top-1 left-1 bg-[#FF3B30] text-white text-[8px] font-black px-1 py-0.5 rounded shadow-xs z-10 leading-none">
                             {product.discount}

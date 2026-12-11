@@ -63,8 +63,13 @@ function ParticipantRow({
   const hmsActions = useHMSActions();
   const hmsPeers = useHMSStore(selectPeers) || [];
 
-  // Find corresponding 100ms peer
-  const peer = hmsPeers.find((p) => p.customerUserId === uId);
+  // Find latest active 100ms peer for this participant (handles reconnections where stale peer has not timed out yet)
+  const matchingPeers = hmsPeers.filter(
+    (p) => String(p.customerUserId) === String(uId) || String(p.id) === String(uId)
+  );
+  const peer =
+    matchingPeers.find((p) => Boolean(p.videoTrack || p.audioTrack)) ||
+    matchingPeers[matchingPeers.length - 1];
 
   // Retrieve track objects using selectors
   const audioTrack = useHMSStore(selectAudioTrackByPeerID(peer?.id));

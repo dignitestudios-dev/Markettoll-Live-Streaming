@@ -8,17 +8,24 @@ import CategoryBar from "./category-bar";
 import LiveStreamCard from "./live-stream-card";
 import { LiveProduct, LiveStream } from "../types/home.types";
 import { useLivesQuery } from "../api/lives.queries";
-import { extractProductImageUrl } from "../api/lives.service";
+import { extractProductImageUrl, isValidLiveProduct } from "../api/lives.service";
 import { liveSocketService } from "@/features/live-stream/services/live-socket.service";
 import queryClient from "@/lib/query-client";
 import { IoClose } from "react-icons/io5";
-import { Eye, VideoOff } from "lucide-react";
+import { Eye, VideoOff, Radio } from "lucide-react";
 
 export default function HomeView() {
   const router = useRouter();
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   const [activeStreamModal, setActiveStreamModal] = useState<LiveStream | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
+  const [modalThumbFailed, setModalThumbFailed] = useState<boolean>(false);
+  const [modalAvatarFailed, setModalAvatarFailed] = useState<boolean>(false);
+
+  useEffect(() => {
+    setModalThumbFailed(false);
+    setModalAvatarFailed(false);
+  }, [activeStreamModal?.id, activeStreamModal?.thumbnail, activeStreamModal?.streamerAvatar]);
 
   // Fetch lives via React Query useLivesQuery hook with active category
   const { data: rawLives, isLoading, refetch } = useLivesQuery(selectedCategory);
@@ -31,18 +38,18 @@ export default function HomeView() {
 
   // Real-time socket updates for created/ended streams
   useEffect(() => {
-    const socket = liveSocketService.connect();
+    liveSocketService.connect();
     const handleLivesUpdated = () => {
       refetch();
       queryClient.invalidateQueries({ queryKey: ["lives"] });
     };
 
-    socket.on("live:ended", handleLivesUpdated);
-    socket.on("live:created", handleLivesUpdated);
+    liveSocketService.on("live:ended", handleLivesUpdated);
+    liveSocketService.on("live:created", handleLivesUpdated);
 
     return () => {
-      socket.off("live:ended", handleLivesUpdated);
-      socket.off("live:created", handleLivesUpdated);
+      liveSocketService.off("live:ended", handleLivesUpdated);
+      liveSocketService.off("live:created", handleLivesUpdated);
     };
   }, [refetch]);
 
@@ -71,17 +78,19 @@ export default function HomeView() {
               : "General";
 
           const products: LiveProduct[] = Array.isArray(item.products)
-            ? item.products.map((rawP: any, idx: number) => {
-                const p = rawP?.product && typeof rawP.product === "object" ? rawP.product : rawP;
-                const imageUrl = extractProductImageUrl(rawP);
-                const title = p.name || p.title || `Product ${idx + 1}`;
+            ? item.products
+                .filter(isValidLiveProduct)
+                .map((rawP: any, idx: number) => {
+                  const p = rawP?.product && typeof rawP.product === "object" ? rawP.product : rawP;
+                  const imageUrl = extractProductImageUrl(rawP);
+                  const title = p.name || p.title || "";
 
-                // Extract pricing object if available
-                const pricing = rawP?.pricing || p?.pricing || rawP?.product?.pricing;
-                const discountObj = pricing?.discount || rawP?.discount || p?.discount;
+                  // Extract pricing object if available
+                  const pricing = rawP?.pricing || p?.pricing || rawP?.product?.pricing;
+                  const discountObj = pricing?.discount || rawP?.discount || p?.discount;
 
-                // Selling / effective price
-                let priceNum: number = 10.99;
+                  // Selling / effective price
+                  let priceNum: number = 0;
                 if (pricing?.discountedPrice !== undefined && pricing?.discountedPrice !== null) {
                   priceNum = typeof pricing.discountedPrice === "number" ? pricing.discountedPrice : parseFloat(pricing.discountedPrice) || 0;
                 } else if (p?.discountedPrice !== undefined && p?.discountedPrice !== null) {
@@ -173,14 +182,19 @@ export default function HomeView() {
 
           return {
             id: item._id || item.id || "",
-            streamerName: (typeof item.host === "object" ? item.host?.name : "") || "Lillian Bakerss",
+            streamerName: (typeof item.host === "object" ? item.host?.name : "") || "Host",
             streamerAvatar:
-              (typeof item.host === "object" ? item.host?.avatar : "") ||
-              "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80",
+              (typeof item.host === "object"
+                ? item.host?.profileImage || item.host?.avatar || ""
+                : "") || "",
             category: categoryName,
             title: item.title || "Live Shopping Stream",
+            description: typeof item.description === "string" ? item.description.trim() : "",
             viewerCount: String(item.viewerCount || 0),
-            thumbnail: item?.thumbnail || "",
+            thumbnail:
+              (typeof item?.thumbnail === "string" && item.thumbnail.trim()) ||
+              (typeof item?.posterImage === "string" && item.posterImage.trim()) ||
+              "",
             products: products,
             isLive: item.status === "live" || !item.status,
             duration: "Live Now",
@@ -236,9 +250,14 @@ export default function HomeView() {
           }
         }
         // Persist products from joinLive socket response
-        const liveProducts = res?.data?.live?.products || res?.data?.products;
-        if (Array.isArray(liveProducts) && liveProducts.length > 0) {
-          sessionStorage.setItem(`live_products_${liveId}`, JSON.stringify(liveProducts));
+        const liveProducts = res?.data?.live?.products ?? res?.data?.products;
+        if (Array.isArray(liveProducts)) {
+          const validLiveProducts = liveProducts.filter(isValidLiveProduct);
+          if (validLiveProducts.length > 0) {
+            sessionStorage.setItem(`live_products_${liveId}`, JSON.stringify(validLiveProducts));
+          } else {
+            sessionStorage.removeItem(`live_products_${liveId}`);
+          }
         }
       }
     } catch (err) {
@@ -313,12 +332,21 @@ export default function HomeView() {
               <IoClose className="w-5 h-5" />
             </button>
 
-            <div className="relative h-48 sm:h-56 w-full shrink-0 bg-black">
-              <img
-                src={activeStreamModal.thumbnail}
-                alt={activeStreamModal.title}
-                className="w-full h-full object-cover opacity-90"
-              />
+            <div className="relative h-48 sm:h-56 w-full shrink-0 bg-black overflow-hidden">
+              {activeStreamModal.thumbnail && !modalThumbFailed ? (
+                <img
+                  src={activeStreamModal.thumbnail}
+                  alt={activeStreamModal.title}
+                  onError={() => setModalThumbFailed(true)}
+                  className="w-full h-full object-cover opacity-90"
+                />
+              ) : (
+                <div className="w-full h-full bg-gradient-to-br from-[#0B1933] via-[#11326E] to-[#0078D4] flex flex-col items-center justify-center gap-2 relative">
+                  <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-xs border border-white/20 flex items-center justify-center shadow-lg mb-3">
+                    <Radio className="w-6 h-6 text-white" />
+                  </div>
+                </div>
+              )}
               <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/30" />
 
               <div className="absolute top-4 left-4 flex items-center gap-2">
@@ -335,12 +363,24 @@ export default function HomeView() {
                 <h3 className="text-lg font-bold line-clamp-1">
                   {activeStreamModal.title}
                 </h3>
-                <div className="flex items-center gap-2 mt-1">
-                  <img
-                    src={activeStreamModal.streamerAvatar}
-                    alt={activeStreamModal.streamerName}
-                    className="w-6 h-6 rounded-full object-cover border border-white"
-                  />
+                {activeStreamModal.description && (
+                  <p className="text-xs text-white/80 line-clamp-1 mt-0.5">
+                    {activeStreamModal.description}
+                  </p>
+                )}
+                <div className="flex items-center gap-2 mt-1.5">
+                  {activeStreamModal.streamerAvatar && !modalAvatarFailed ? (
+                    <img
+                      src={activeStreamModal.streamerAvatar}
+                      alt={activeStreamModal.streamerName}
+                      onError={() => setModalAvatarFailed(true)}
+                      className="w-6 h-6 rounded-full object-cover border border-white"
+                    />
+                  ) : (
+                    <div className="w-6 h-6 rounded-full bg-[#0078E8] border border-white text-white text-[10px] font-bold flex items-center justify-center">
+                      {(activeStreamModal.streamerName || "H").trim().charAt(0).toUpperCase() || "H"}
+                    </div>
+                  )}
                   <span className="text-xs font-semibold opacity-90">
                     {activeStreamModal.streamerName}
                   </span>
@@ -363,12 +403,16 @@ export default function HomeView() {
                         key={prod.id}
                         className="flex flex-col gap-1.5 bg-gray-50 p-2 rounded-xl border border-gray-100 group hover:border-[#0098EA]/40 transition-colors"
                       >
-                        <div className="relative aspect-square rounded-lg overflow-hidden bg-gray-100">
-                          <img
-                            src={prod.image}
-                            alt={prod.title || "product"}
-                            className="w-full h-full object-cover group-hover:scale-105 transition"
-                          />
+                        <div className="relative aspect-square rounded-lg overflow-hidden bg-gray-100 flex items-center justify-center">
+                          {prod.image ? (
+                            <img
+                              src={prod.image}
+                              alt={prod.title || "product"}
+                              className="w-full h-full object-cover group-hover:scale-105 transition"
+                            />
+                          ) : (
+                            <span className="text-[10px] text-gray-400 font-medium">No Image</span>
+                          )}
                           {prod.discount && (
                             <span className="absolute top-1 left-1 bg-[#FF3B30] text-white text-[9px] font-black px-1.5 py-0.5 rounded shadow-xs z-10">
                               {prod.discount}

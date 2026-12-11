@@ -15,6 +15,7 @@ export interface LiveStream {
   streamerAvatar: string;
   category: string;
   title: string;
+  description?: string;
   viewerCount: string;
   thumbnail: string;
   products: LiveProduct[];

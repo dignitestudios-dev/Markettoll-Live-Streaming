@@ -84,7 +84,8 @@ export default function StreamInfoForm({
         <div className="w-full flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
             <label className="text-[13.5px] font-semibold text-[#0F1E3A]">
-              Description <span className="text-[#EF4444]">*</span>
+              Description{" "}
+              <span className="text-xs font-normal text-[#64748B]">(Optional)</span>
             </label>
             <span
               className={`text-xs font-medium tabular-nums ${
@@ -98,7 +99,7 @@ export default function StreamInfoForm({
            
             <textarea
               rows={4}
-              placeholder="Enter Description"
+              placeholder="Enter Description (optional)"
               maxLength={300}
               {...register("description")}
               className={`w-full min-h-[108px] p-4 rounded-[12px] bg-white border text-[13.5px] text-[#1E293B] placeholder:text-[#7C8BA1] shadow-[inset_0_1px_2px_rgba(15,23,42,0.02)] outline-none resize-y transition-all leading-relaxed ${

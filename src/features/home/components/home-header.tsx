@@ -8,7 +8,7 @@ export default function HomeHeader() {
   const router = useRouter();
   const { user } = useAuth();
 
-  const userName = (user as any)?.name || (user as any)?.firstName || "Mike";
+  const userName = (user as any)?.name || (user as any)?.firstName || "Guest";
 
   const handleGoLive = () => {
     if (!user) {

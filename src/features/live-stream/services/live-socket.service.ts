@@ -8,35 +8,114 @@ export interface SocketAckResponse<T = any> {
   error?: string;
 }
 
+type SocketEventHandler = (...args: any[]) => void;
+
 class LiveSocketService {
   private socket: Socket | null = null;
   private isConnecting = false;
   private currentToken: string | null = null;
+  private listeners = new Map<string, Set<SocketEventHandler>>();
+  private lastHostReconnectArgs: any[] | null = null;
+
+  private resolveAuthToken(): string {
+    const cookieToken = jsCookie.get("auth-token");
+    if (cookieToken && cookieToken.trim()) return cookieToken.trim();
+
+    if (typeof window !== "undefined") {
+      const storageToken = localStorage.getItem("auth-token");
+      if (storageToken && storageToken.trim()) return storageToken.trim();
+
+      try {
+        const userStr = localStorage.getItem("user") || localStorage.getItem("auth-user");
+        const parsedToken = userStr ? JSON.parse(userStr)?.token : "";
+        if (typeof parsedToken === "string" && parsedToken.trim()) {
+          return parsedToken.trim();
+        }
+      } catch {
+        // ignore malformed user JSON
+      }
+    }
+
+    return "";
+  }
+
+  private bindRegisteredListeners(targetSocket: Socket): void {
+    this.listeners.forEach((handlers, event) => {
+      handlers.forEach((handler) => {
+        targetSocket.off(event, handler);
+        targetSocket.on(event, handler);
+      });
+    });
+  }
+
+  public on(event: string, handler: SocketEventHandler): void {
+    let set = this.listeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(event, set);
+    }
+    set.add(handler);
+
+    if (this.socket) {
+      this.socket.off(event, handler);
+      this.socket.on(event, handler);
+    }
+  }
+
+  public off(event: string, handler: SocketEventHandler): void {
+    const set = this.listeners.get(event);
+    if (set) {
+      set.delete(handler);
+      if (set.size === 0) {
+        this.listeners.delete(event);
+      }
+    }
+
+    if (this.socket) {
+      this.socket.off(event, handler);
+    }
+  }
+
+  public getLastHostReconnectArgs(): any[] | null {
+    return this.lastHostReconnectArgs;
+  }
+
+  public clearLastHostReconnectArgs(): void {
+    this.lastHostReconnectArgs = null;
+  }
 
   public connect(): Socket {
-    const token =
-      jsCookie.get("auth-token") ||
-      (typeof window !== "undefined" ? localStorage.getItem("auth-token") : "") ||
-      "";
+    const token = this.resolveAuthToken();
 
-    // If socket exists but auth token has changed, disconnect old socket
+    // Keep auth-token cookie synced with localStorage so Next.js route middleware allows /live-stream/*
+    if (token && typeof window !== "undefined" && !jsCookie.get("auth-token")) {
+      jsCookie.set("auth-token", token, { path: "/" });
+    }
+
+    // If socket exists and auth token changed to a different value, replace the socket cleanly
     if (this.socket && this.currentToken !== token) {
-      console.info("🔄 Auth token changed. Reconnecting socket with new user token...");
+      this.socket.removeAllListeners();
       this.socket.disconnect();
       this.socket = null;
       this.isConnecting = false;
+      if (!token) {
+        this.lastHostReconnectArgs = null;
+      }
     }
 
-    if (this.socket && this.socket.connected) {
-      return this.socket;
-    }
-
-    if (this.isConnecting && this.socket) {
+    // Reuse existing socket instance so active event listeners are never orphaned
+    if (this.socket) {
+      this.bindRegisteredListeners(this.socket);
+      if (!this.socket.connected && !this.isConnecting && token) {
+        this.isConnecting = true;
+        this.socket.auth = { token };
+        this.socket.connect();
+      }
       return this.socket;
     }
 
     this.currentToken = token;
-    this.isConnecting = true;
+    this.isConnecting = Boolean(token);
 
     const baseUrl =
       (typeof import.meta !== "undefined" && (import.meta as any).env?.VITE_BASE_URL) ||
@@ -48,36 +127,51 @@ class LiveSocketService {
     try {
       const parsed = new URL(baseUrl);
       socketUrl = parsed.origin;
-    } catch (err) {
-      console.warn("Using fallback socket URL:", baseUrl);
+    } catch {
+      // keep fallback baseUrl
     }
 
-    this.socket = io(socketUrl, {
+    const socket = io(socketUrl, {
       auth: { token },
       transports: ["websocket", "polling"],
-      autoConnect: true,
+      autoConnect: false,
       reconnection: true,
-      reconnectionAttempts: 5,
+      reconnectionAttempts: 10,
       reconnectionDelay: 1000,
-      forceNew: true,
     });
 
-    this.socket.on("connect", () => {
-      console.info("⚡ Live Socket Connected:", this.socket?.id);
+    this.socket = socket;
+
+    // Capture host reconnect events before opening connection so early handshake pushes are never missed
+    socket.on("live:host-reconnected", (...args: any[]) => {
+      this.lastHostReconnectArgs = args;
+    });
+
+    socket.on("live:ended", () => {
+      this.lastHostReconnectArgs = null;
+    });
+
+    socket.on("connect", () => {
       this.isConnecting = false;
     });
 
-    this.socket.on("connect_error", (error) => {
-      console.warn("⚠️ Live Socket Connection Error:", error.message);
+    socket.on("connect_error", (error) => {
+      console.warn("Live Socket connection error:", error.message);
       this.isConnecting = false;
     });
 
-    this.socket.on("disconnect", (reason) => {
-      console.info("🔌 Live Socket Disconnected:", reason);
+    socket.on("disconnect", () => {
       this.isConnecting = false;
     });
 
-    return this.socket;
+    // Attach all persistent listeners BEFORE opening the transport connection
+    this.bindRegisteredListeners(socket);
+
+    if (token) {
+      socket.connect();
+    }
+
+    return socket;
   }
 
   public getSocket(): Socket | null {
@@ -85,7 +179,9 @@ class LiveSocketService {
   }
 
   public disconnect(): void {
+    this.lastHostReconnectArgs = null;
     if (this.socket) {
+      this.socket.removeAllListeners();
       this.socket.disconnect();
       this.socket = null;
       this.currentToken = null;
@@ -159,13 +255,17 @@ class LiveSocketService {
     tags?: string[];
     visibility?: string;
   }) {
+    const trimmedDescription = data.description?.trim() || "";
+    const trimmedThumbnail = data.thumbnail?.trim() || "";
+
     return this.emitWithAck("live:create", {
-      thumbnail:
-        data.thumbnail || "",
-      description: data.description || "Live shopping broadcast session",
+      title: data.title.trim(),
       category: data.category || "General",
       products: data.products || [],
-      ...data,
+      ...(trimmedDescription ? { description: trimmedDescription } : {}),
+      ...(trimmedThumbnail ? { thumbnail: trimmedThumbnail } : {}),
+      ...(data.tags ? { tags: data.tags } : {}),
+      ...(data.visibility ? { visibility: data.visibility } : {}),
     });
   }
 
@@ -176,6 +276,7 @@ class LiveSocketService {
 
   // 3. live:leave
   public leaveLive(liveId: string) {
+    this.clearLastHostReconnectArgs();
     return this.emitWithAck("live:leave", { liveId });
   }
 
@@ -216,6 +317,7 @@ class LiveSocketService {
 
   // 11. live:end
   public endLive(liveId: string) {
+    this.clearLastHostReconnectArgs();
     return this.emitWithAck("live:end", { liveId });
   }
 

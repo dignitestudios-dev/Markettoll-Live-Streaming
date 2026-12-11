@@ -181,12 +181,16 @@ export default function LiveProductsCarousel({
               className="w-[170px] sm:w-[190px] shrink-0 bg-[#1A2232] border border-white/10 rounded-2xl p-2.5 text-white flex flex-col justify-between shadow-lg group hover:border-[#0098EA]/50 transition-all"
             >
               {/* Image Container */}
-              <div className="relative aspect-square w-full rounded-xl overflow-hidden bg-black/40 mb-2">
-                <img
-                  src={prod.image}
-                  alt={prod.title}
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                />
+              <div className="relative aspect-square w-full rounded-xl overflow-hidden bg-black/40 mb-2 flex items-center justify-center">
+                {prod.image ? (
+                  <img
+                    src={prod.image}
+                    alt={prod.title}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  />
+                ) : (
+                  <span className="text-[11px] text-gray-500 font-medium">No Image</span>
+                )}
                 {/* Discount Tag - Top Left */}
                 {prod.discount && (
                   <span className="absolute top-2 left-2 z-10 bg-[#FF3B30] text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-md">

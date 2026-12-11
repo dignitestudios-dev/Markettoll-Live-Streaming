@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef, useCallback, useDeferredValue } from "react";
 import { IoClose, IoSearchOutline, IoCheckmark } from "react-icons/io5";
 import { FaStar } from "react-icons/fa";
 import { toast } from "react-toastify";
@@ -19,6 +19,8 @@ interface CohostProductSelectModalProps {
   onSuccess?: (productIds: string[], products?: any[]) => void;
 }
 
+const BATCH_SIZE = 20;
+
 export default function CohostProductSelectModal({
   isOpen,
   liveId,
@@ -32,7 +34,15 @@ export default function CohostProductSelectModal({
 
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [visibleCount, setVisibleCount] = useState<number>(BATCH_SIZE);
+  const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadingBatchLockRef = useRef<boolean>(false);
+  const batchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const { data: apiProducts, isLoading } = useSellerProductsQuery(userId);
 
@@ -41,27 +51,120 @@ export default function CohostProductSelectModal({
     [existingProductIds]
   );
 
-  // Reset local selection and search whenever the modal opens
+  const selectedProductIdSet = useMemo(
+    () => new Set(selectedProductIds),
+    [selectedProductIds]
+  );
+
+  // Reset local selection, search, and batch window whenever the modal opens
   useEffect(() => {
     if (isOpen) {
       setSelectedProductIds([]);
       setSearchQuery("");
+      setVisibleCount(BATCH_SIZE);
+      setIsLoadingMore(false);
+      loadingBatchLockRef.current = false;
     }
+    return () => {
+      if (batchTimerRef.current) {
+        clearTimeout(batchTimerRef.current);
+        batchTimerRef.current = null;
+      }
+    };
   }, [isOpen]);
 
+  // Deduplicate complete product collection by product ID so duplicates never render
   const displayProducts = useMemo(() => {
-    return apiProducts || [];
+    if (!Array.isArray(apiProducts) || apiProducts.length === 0) return [];
+    const seen = new Set<string>();
+    return apiProducts.filter((product) => {
+      const id = product?.id !== undefined && product?.id !== null ? String(product.id) : "";
+      if (!id || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
   }, [apiProducts]);
 
+  // Search across the entire product collection (not just the visible batch)
   const filteredProducts = useMemo(() => {
-    if (!searchQuery.trim()) return displayProducts;
-    const query = searchQuery.toLowerCase().trim();
+    const query = deferredSearchQuery.toLowerCase().trim();
+    if (!query) return displayProducts;
     return displayProducts.filter(
       (p) =>
-        p.name.toLowerCase().includes(query) ||
+        p.name?.toLowerCase().includes(query) ||
         p.category?.toLowerCase().includes(query)
     );
-  }, [displayProducts, searchQuery]);
+  }, [displayProducts, deferredSearchQuery]);
+
+  // Reset rendered batch to first 20 and scroll to top when search query changes
+  useEffect(() => {
+    if (!isOpen) return;
+    if (batchTimerRef.current) {
+      clearTimeout(batchTimerRef.current);
+      batchTimerRef.current = null;
+    }
+    loadingBatchLockRef.current = false;
+    setIsLoadingMore(false);
+    setVisibleCount(BATCH_SIZE);
+    scrollContainerRef.current?.scrollTo({ top: 0 });
+  }, [deferredSearchQuery, isOpen]);
+
+  const visibleProducts = useMemo(
+    () => filteredProducts.slice(0, visibleCount),
+    [filteredProducts, visibleCount]
+  );
+
+  const hasMore = visibleCount < filteredProducts.length;
+
+  const loadNextBatch = useCallback(() => {
+    if (loadingBatchLockRef.current) return;
+    if (visibleCount >= filteredProducts.length) return;
+
+    loadingBatchLockRef.current = true;
+    setIsLoadingMore(true);
+
+    batchTimerRef.current = setTimeout(() => {
+      setVisibleCount((prev) => Math.min(prev + BATCH_SIZE, filteredProducts.length));
+      setIsLoadingMore(false);
+      loadingBatchLockRef.current = false;
+      batchTimerRef.current = null;
+    }, 120);
+  }, [visibleCount, filteredProducts.length]);
+
+  // IntersectionObserver rooted to the modal's scrollable grid container
+  useEffect(() => {
+    if (!isOpen || isLoading || !hasMore || isLoadingMore) return;
+    const rootNode = scrollContainerRef.current;
+    const sentinelNode = sentinelRef.current;
+    if (!rootNode || !sentinelNode) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          loadNextBatch();
+        }
+      },
+      {
+        root: rootNode,
+        rootMargin: "0px 0px 160px 0px",
+        threshold: 0,
+      }
+    );
+
+    observer.observe(sentinelNode);
+    return () => observer.disconnect();
+  }, [isOpen, isLoading, hasMore, isLoadingMore, loadNextBatch]);
+
+  const handleGridScroll = useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      if (!hasMore || loadingBatchLockRef.current) return;
+      const el = e.currentTarget;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight <= 160) {
+        loadNextBatch();
+      }
+    },
+    [hasMore, loadNextBatch]
+  );
 
   if (!isOpen) return null;
 
@@ -69,11 +172,9 @@ export default function CohostProductSelectModal({
     if (existingProductIdSet.has(String(id))) {
       return;
     }
-    if (selectedProductIds.includes(id)) {
-      setSelectedProductIds(selectedProductIds.filter((pId) => pId !== id));
-    } else {
-      setSelectedProductIds([...selectedProductIds, id]);
-    }
+    setSelectedProductIds((prev) =>
+      prev.includes(id) ? prev.filter((pId) => pId !== id) : [...prev, id]
+    );
   };
 
   const handleSkip = () => {
@@ -196,7 +297,11 @@ export default function CohostProductSelectModal({
         </div>
 
         {/* Scrollable Products Grid Area */}
-        <div className="flex-1 overflow-y-auto px-6 py-4 min-h-[220px]">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleGridScroll}
+          className="flex-1 overflow-y-auto px-6 py-4 min-h-[220px]"
+        >
           {isLoading ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
               {Array.from({ length: 6 }).map((_, idx) => (
@@ -207,10 +312,11 @@ export default function CohostProductSelectModal({
               ))}
             </div>
           ) : filteredProducts.length > 0 ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
-              {filteredProducts.map((product) => {
-                const isAlreadyAdded = existingProductIdSet.has(String(product.id));
-                const isSelected = selectedProductIds.includes(product.id);
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
+                {visibleProducts.map((product) => {
+                  const isAlreadyAdded = existingProductIdSet.has(String(product.id));
+                  const isSelected = selectedProductIdSet.has(product.id);
                 const numericRating =
                   typeof product?.rating === "number" && !isNaN(product.rating)
                     ? product.rating
@@ -258,6 +364,8 @@ export default function CohostProductSelectModal({
                       <img
                         src={product.image}
                         alt={product.name}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
                       {/* Discount Badge */}
@@ -314,7 +422,24 @@ export default function CohostProductSelectModal({
                   </div>
                 );
               })}
-            </div>
+              </div>
+
+              {/* Incremental Batch Sentinel & Small Loading Indicator */}
+              {hasMore && (
+                <div
+                  ref={sentinelRef}
+                  className="w-full py-3 flex items-center justify-center min-h-[28px]"
+                  aria-live="polite"
+                >
+                  {isLoadingMore && (
+                    <div className="flex items-center gap-2 text-xs font-medium text-gray-500">
+                      <span className="inline-block w-3.5 h-3.5 border-2 border-[#0098EA]/30 border-t-[#0098EA] rounded-full animate-spin" />
+                      <span>Loading more products...</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           ) : (
             <div className="w-full h-48 flex flex-col items-center justify-center text-center">
               <span className="text-3xl mb-2">📦</span>

@@ -6,7 +6,7 @@ import { toast } from "react-toastify";
 import { Eye, Share2, UserPlus, LogOut, Mic, MicOff, Video, VideoOff, PackagePlus } from "lucide-react";
 import { HiSignal } from "react-icons/hi2";
 import { useHMSActions, useHMSStore, selectIsConnectedToRoom, selectLocalPeer, selectVideoTrackByPeerID, selectAudioTrackByPeerID, selectPeers, selectAvailableRoleNames } from "@100mslive/react-sdk";
-import LiveVideoGrid from "./live-video-grid";
+import LiveVideoGrid, { ParticipantProfileInfo } from "./live-video-grid";
 import LiveProductsCarousel, { LiveProductItem } from "./live-products-carousel";
 import LiveChatPanel from "./live-chat-panel";
 import CohostModal, { CohostParticipant } from "./cohost-modal";
@@ -18,9 +18,13 @@ import ShareModal from "./share-modal";
 import ChooseDeliveryModal from "./choose-delivery-modal";
 import { useAuth } from "@/hooks/use-auth";
 import { liveSocketService } from "../services/live-socket.service";
+import {
+  parseReconnectSessionArgs,
+  persistReconnectedSessionState,
+} from "./global-live-reconnect-listener";
 import { useLiveParticipantsQuery, liveParticipantsKeys } from "../api/live-participants.queries";
 import { useLivesQuery } from "@/features/home/api/lives.queries";
-import { extractProductImageUrl } from "@/features/home/api/lives.service";
+import { extractProductImageUrl, isValidLiveProduct } from "@/features/home/api/lives.service";
 import axiosInstance from "@/lib/axios";
 import queryClient from "@/lib/query-client";
 
@@ -82,7 +86,11 @@ export default function LiveStreamPageView() {
       const currentHostLiveId =
         sessionStorage.getItem("current_host_live_id") ||
         localStorage.getItem("current_host_live_id");
-      return currentHostLiveId === liveId;
+      if (currentHostLiveId) {
+        if (currentHostLiveId === liveId) return true;
+        const mappedRoomId = sessionStorage.getItem(`live_room_id_${currentHostLiveId}`);
+        if (mappedRoomId && mappedRoomId === liveId) return true;
+      }
     }
     return false;
   });
@@ -101,22 +109,18 @@ export default function LiveStreamPageView() {
           sessionStorage.getItem(`live_thumbnail_${liveId}`) ||
           localStorage.getItem(`live_thumbnail_${liveId}`);
         if (byLiveId && byLiveId.trim()) return byLiveId.trim();
-
-        const draftRaw =
-          sessionStorage.getItem("draft_live_stream") ||
-          localStorage.getItem("draft_live_stream");
-        if (draftRaw) {
-          const parsed = JSON.parse(draftRaw);
-          const draftPoster = extractLivePosterUrl(parsed);
-          if (draftPoster) return draftPoster;
-        }
       } catch {
         // ignore storage parse issues
       }
     }
     return "";
   });
-  const [streamTitle, setStreamTitle] = useState<string>("");
+  const [streamTitle, setStreamTitle] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      return sessionStorage.getItem(`live_title_${liveId}`) || "";
+    }
+    return "";
+  });
 
   const persistAndSetPoster = (posterUrl?: string, targetId?: string) => {
     const cleaned = typeof posterUrl === "string" ? posterUrl.trim() : "";
@@ -138,13 +142,20 @@ export default function LiveStreamPageView() {
   // Co-host state: viewer becomes cohost after accepting invitation
   const [isCohost, setIsCohost] = useState<boolean>(false);
 
+  // Tracks whether products were added/removed via real-time socket events during this session
+  const hasRealtimeProductMutationRef = useRef<boolean>(false);
+
   const [socketProducts, setSocketProducts] = useState<any[]>(() => {
     if (typeof window !== "undefined") {
       try {
         const stored = sessionStorage.getItem(`live_products_${liveId}`);
         if (stored) {
           const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          if (Array.isArray(parsed)) {
+            const valid = parsed.filter(isValidLiveProduct);
+            if (valid.length > 0) return valid;
+          }
+          sessionStorage.removeItem(`live_products_${liveId}`);
         }
       } catch (e) {
         console.warn("Could not read initial live products from sessionStorage", e);
@@ -153,10 +164,41 @@ export default function LiveStreamPageView() {
     return [];
   });
 
-  // 1. Read draft / cached live stream info from storage
+  // 1. Read cached / buffered reconnect live stream info for this specific liveId
   useEffect(() => {
+    hasRealtimeProductMutationRef.current = false;
     if (typeof window !== "undefined") {
       try {
+        const bufferedArgs = liveSocketService.getLastHostReconnectArgs();
+        if (bufferedArgs) {
+          const bufferedSession = parseReconnectSessionArgs(bufferedArgs);
+          if (
+            bufferedSession.isValid &&
+            (bufferedSession.liveId === liveId ||
+              bufferedSession.roomId === liveId ||
+              liveId === "live-session-101")
+          ) {
+            persistReconnectedSessionState(bufferedSession, true);
+            setIsHost(true);
+            if (bufferedSession.liveId) {
+              setActualLiveId(bufferedSession.liveId);
+              if (params?.id && params.id !== bufferedSession.liveId) {
+                router.replace(`/live-stream/${bufferedSession.liveId}`);
+              }
+            }
+            if (bufferedSession.hostId) setHostUserId(bufferedSession.hostId);
+            if (bufferedSession.title) setStreamTitle(bufferedSession.title);
+            if (bufferedSession.poster) {
+              persistAndSetPoster(bufferedSession.poster, bufferedSession.liveId);
+            }
+            if (typeof bufferedSession.viewerCount === "number") {
+              setViewerCount(bufferedSession.viewerCount);
+            }
+            const validBufferedProducts = bufferedSession.products.filter(isValidLiveProduct);
+            setSocketProducts(validBufferedProducts);
+          }
+        }
+
         const cachedByLiveId =
           sessionStorage.getItem(`live_thumbnail_${liveId}`) ||
           localStorage.getItem(`live_thumbnail_${liveId}`);
@@ -164,22 +206,25 @@ export default function LiveStreamPageView() {
           setStreamThumbnail(cachedByLiveId.trim());
         }
 
-        const stored =
-          sessionStorage.getItem("draft_live_stream") ||
-          localStorage.getItem("draft_live_stream");
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          const draftPoster = extractLivePosterUrl(parsed);
-          if (draftPoster && !cachedByLiveId) {
-            persistAndSetPoster(draftPoster, liveId);
-          }
-          if (parsed.title) setStreamTitle(parsed.title);
-          if (Array.isArray(parsed.products) && parsed.products.length > 0) {
-            setSocketProducts((prev) => (prev.length === 0 ? parsed.products : prev));
+        const cachedTitle = sessionStorage.getItem(`live_title_${liveId}`);
+        if (cachedTitle) {
+          setStreamTitle(cachedTitle);
+        }
+
+        const cachedProducts = sessionStorage.getItem(`live_products_${liveId}`);
+        if (cachedProducts) {
+          const parsedProds = JSON.parse(cachedProducts);
+          if (Array.isArray(parsedProds)) {
+            const validCached = parsedProds.filter(isValidLiveProduct);
+            if (validCached.length > 0) {
+              setSocketProducts((prev) => (prev.length === 0 ? validCached : prev));
+            } else {
+              sessionStorage.removeItem(`live_products_${liveId}`);
+            }
           }
         }
       } catch (err) {
-        console.warn("Could not read draft_live_stream from storage:", err);
+        console.warn("Could not read live stream state from storage:", err);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -226,6 +271,16 @@ export default function LiveStreamPageView() {
         const resolvedPoster = extractLivePosterUrl(currentLive);
         if (resolvedPoster) {
           persistAndSetPoster(resolvedPoster, currentLive._id || liveId);
+        } else {
+          setStreamThumbnail("");
+          if (typeof window !== "undefined") {
+            sessionStorage.removeItem(`live_thumbnail_${liveId}`);
+            localStorage.removeItem(`live_thumbnail_${liveId}`);
+            if (currentLive._id) {
+              sessionStorage.removeItem(`live_thumbnail_${currentLive._id}`);
+              localStorage.removeItem(`live_thumbnail_${currentLive._id}`);
+            }
+          }
         }
         if (currentLive.title) {
           setStreamTitle(currentLive.title);
@@ -246,22 +301,70 @@ export default function LiveStreamPageView() {
             }
           }
         }
+
+        if (Array.isArray(currentLive.products)) {
+          const validApiProducts = currentLive.products.filter(isValidLiveProduct);
+          const storageKeyId = currentLive._id || liveId;
+          if (validApiProducts.length === 0) {
+            if (!hasRealtimeProductMutationRef.current) {
+              setSocketProducts([]);
+              if (typeof window !== "undefined") {
+                sessionStorage.removeItem(`live_products_${liveId}`);
+                if (currentLive._id) {
+                  sessionStorage.removeItem(`live_products_${currentLive._id}`);
+                }
+              }
+            }
+          } else {
+            setSocketProducts((prev) => {
+              if (!hasRealtimeProductMutationRef.current) {
+                if (typeof window !== "undefined") {
+                  sessionStorage.setItem(
+                    `live_products_${storageKeyId}`,
+                    JSON.stringify(validApiProducts)
+                  );
+                }
+                return validApiProducts;
+              }
+
+              const mergedMap = new Map<string, any>();
+              validApiProducts.forEach((item: any) => {
+                const id = resolveProductId(item);
+                if (id) mergedMap.set(id, item);
+              });
+              prev.filter(isValidLiveProduct).forEach((item: any) => {
+                const id = resolveProductId(item);
+                if (id && !mergedMap.has(id)) {
+                  mergedMap.set(id, item);
+                }
+              });
+              const merged = Array.from(mergedMap.values());
+              if (typeof window !== "undefined") {
+                sessionStorage.setItem(`live_products_${storageKeyId}`, JSON.stringify(merged));
+              }
+              return merged;
+            });
+          }
+        }
       }
     }
   }, [rawLives, liveId, actualLiveId, hostUserId, user, params?.id, router]);
 
-  // Extract products purely from Socket state for active live session
+  // Extract valid populated products for active live session (never generate dummy products)
   const activeLiveProducts: LiveProductItem[] = useMemo(() => {
     if (!socketProducts || socketProducts.length === 0) return [];
 
+    const validRawProducts = socketProducts.filter(isValidLiveProduct);
+    if (validRawProducts.length === 0) return [];
+
     // Deduplicate products by unique product ID
     const dedupedMap = new Map<string, any>();
-    socketProducts.forEach((rawP: any) => {
+    validRawProducts.forEach((rawP: any, index: number) => {
       const pId = resolveProductId(rawP);
       if (pId) {
         dedupedMap.set(pId, rawP);
       } else {
-        dedupedMap.set(Math.random().toString(), rawP);
+        dedupedMap.set(`item-${index}`, rawP);
       }
     });
 
@@ -270,13 +373,13 @@ export default function LiveStreamPageView() {
       const p = rawP?.product && typeof rawP.product === "object" ? rawP.product : rawP;
       const productId = resolveProductId(rawP) || `p-${idx}`;
       const imageUrl = extractProductImageUrl(rawP);
-      const title = p.name || p.title || `Product ${idx + 1}`;
+      const title = p.name || p.title || "";
       // Extract pricing object if available
       const pricing = rawP?.pricing || p?.pricing || rawP?.product?.pricing;
       const discountObj = pricing?.discount || rawP?.discount || p?.discount;
 
       // Selling / effective price
-      let price: number = 10.99;
+      let price: number = 0;
       if (pricing?.discountedPrice !== undefined && pricing?.discountedPrice !== null) {
         price = typeof pricing.discountedPrice === "number" ? pricing.discountedPrice : parseFloat(pricing.discountedPrice) || 0;
       } else if (p?.discountedPrice !== undefined && p?.discountedPrice !== null) {
@@ -435,21 +538,32 @@ export default function LiveStreamPageView() {
     }) || "viewer";
   }, [availableRoles]);
 
-  // Stream controls state persisted from pre-stream setup
+  // Stream controls state persisted from pre-stream setup (Host defaults ON; Co-Host/Viewer defaults OFF)
   const [isMicOn, setIsMicOn] = useState<boolean>(() => {
     if (typeof window !== "undefined") {
-      const savedMic = sessionStorage.getItem(`host_mic_${liveId}`);
-      if (savedMic !== null) return savedMic === "true";
+      if (isHost) {
+        const savedMic = sessionStorage.getItem(`host_mic_${liveId}`);
+        if (savedMic !== null) return savedMic === "true";
+        return true;
+      }
+      const savedCohostMic = sessionStorage.getItem(`cohost_mic_${liveId}`);
+      if (savedCohostMic !== null) return savedCohostMic === "true";
     }
-    return true;
+    return isHost;
   });
 
   const [isCameraOn, setIsCameraOn] = useState<boolean>(() => {
     if (typeof window !== "undefined") {
-      const savedCam = sessionStorage.getItem(`host_camera_${liveId}`);
-      if (savedCam !== null) return savedCam === "true";
+      if (isHost) {
+        const savedCam = sessionStorage.getItem(`host_camera_${liveId}`);
+        if (savedCam !== null) return savedCam === "true";
+        return true;
+      }
+      const savedCohostCam = sessionStorage.getItem(`cohost_camera_${liveId}`);
+      if (savedCohostCam !== null) return savedCohostCam === "true";
     }
-    return true;
+    // Co-host / viewer camera is OFF by default until manually turned ON
+    return isHost;
   });
 
   // Sync local mic state with HMS track status (e.g. if muted remotely by host)
@@ -468,7 +582,15 @@ export default function LiveStreamPageView() {
   const [isMirrored, setIsMirrored] = useState(false);
 
   // Live session statistics
-  const [viewerCount, setViewerCount] = useState(0);
+  const [viewerCount, setViewerCount] = useState<number>(() => {
+    if (typeof window !== "undefined") {
+      const savedCount = sessionStorage.getItem(`live_viewer_count_${liveId}`);
+      if (savedCount !== null && !Number.isNaN(Number(savedCount))) {
+        return Number(savedCount);
+      }
+    }
+    return 0;
+  });
 
   // Fetch live participants (for real co-host names & avatars on video cards and modals)
   const { data: participantsData, refetch: refetchParticipants } = useLiveParticipantsQuery(
@@ -476,8 +598,26 @@ export default function LiveStreamPageView() {
     !isLiveEnded
   );
 
-  // Lookup map of userId -> { name, avatar } kept in a ref for socket event handlers
+  // Lookup map of userId -> { name, avatar } kept in a ref for socket event handlers & passed to LiveVideoGrid
   const participantsLookupRef = useRef<Map<string, { name?: string; avatar?: string }>>(new Map());
+  const [participantProfiles, setParticipantProfiles] = useState<Record<string, ParticipantProfileInfo>>({});
+
+  // Resolve current authenticated user's ID, display name, and avatar (falling back to localStorage before Redux hydration)
+  const resolvedLocalIdentity = useMemo(() => {
+    let u: any = user;
+    if (!u && typeof window !== "undefined") {
+      try {
+        const raw = localStorage.getItem("user") || localStorage.getItem("auth-user");
+        if (raw) u = JSON.parse(raw);
+      } catch {
+        // ignore JSON parse issues
+      }
+    }
+    const id = u?._id || u?.id ? String(u._id || u.id) : "";
+    const name = String(u?.name || u?.username || "").trim();
+    const avatar = String(u?.profileImage || u?.avatar || u?.image || "").trim() || undefined;
+    return { id, name, avatar };
+  }, [user]);
 
   // Keep a ref to refetchParticipants so socket handlers can call it without re-running socket effect
   const refetchParticipantsRef = useRef(refetchParticipants);
@@ -494,6 +634,16 @@ export default function LiveStreamPageView() {
     if (!participantsData) return;
 
     const lookup = new Map<string, { name?: string; avatar?: string }>();
+    const profileRecord: Record<string, ParticipantProfileInfo> = {};
+
+    const hostFromParticipants =
+      participantsData.host?.user?._id ||
+      (participantsData.host as any)?.user?.id ||
+      (!participantsData.host?.user ? participantsData.host?._id : undefined);
+    if (hostFromParticipants && !hostUserId) {
+      setHostUserId(String(hostFromParticipants));
+    }
+
     const allItems = [
       ...(participantsData.host ? [participantsData.host] : []),
       ...(Array.isArray(participantsData.coHosts) ? participantsData.coHosts : []),
@@ -502,16 +652,30 @@ export default function LiveStreamPageView() {
     ];
 
     allItems.forEach((item) => {
-      const uId = item?.user?._id || item?._id;
-      if (uId) {
-        const prev = lookup.get(String(uId));
-        lookup.set(String(uId), {
-          name: item?.user?.name || prev?.name,
-          avatar: item?.user?.profileImage || prev?.avatar,
-        });
+      const actualUserId = item?.user?._id || (item?.user as any)?.id;
+      const recordId = item?._id;
+      const name = item?.user?.name || (item as any)?.name;
+      const avatar = item?.user?.profileImage || (item as any)?.profileImage || (item as any)?.avatar;
+
+      const registerKey = (key?: string) => {
+        if (!key) return;
+        const strKey = String(key);
+        const prev = lookup.get(strKey);
+        const entry = {
+          name: name || prev?.name,
+          avatar: avatar || prev?.avatar,
+        };
+        lookup.set(strKey, entry);
+        profileRecord[strKey] = entry;
+      };
+
+      registerKey(actualUserId);
+      if (recordId && String(recordId) !== String(actualUserId || "")) {
+        registerKey(recordId);
       }
     });
     participantsLookupRef.current = lookup;
+    setParticipantProfiles(profileRecord);
 
     const apiCoHosts = (
       Array.isArray(participantsData.coHosts) && participantsData.coHosts.length > 0
@@ -604,6 +768,8 @@ export default function LiveStreamPageView() {
   };
 
   const hasJoinedRef = useRef(false);
+  const hmsJoinInProgressRef = useRef(false);
+  const hasInitializedCohostMediaRef = useRef(false);
   const isLeaveConfirmedRef = useRef(false);
   const hasPushedHistoryGuardRef = useRef(false);
 
@@ -616,46 +782,124 @@ export default function LiveStreamPageView() {
       hasJoinedRef.current = true;
 
       if (isHost) {
-        // HOST FLOW: Host created stream or reconnected. Host uses create/reconnect token or fallback socket ACK token.
+        // HOST FLOW: Host created stream or reconnected to existing active session.
+        // Never create a new stream here; reuse existing HMS token or fetch fresh token for this liveId.
         let token = "";
+        const targetSessionId = actualLiveIdRef.current || liveId;
         if (typeof window !== "undefined") {
           token =
+            sessionStorage.getItem(`hms_token_${targetSessionId}`) ||
+            localStorage.getItem(`hms_token_${targetSessionId}`) ||
             sessionStorage.getItem(`hms_token_${liveId}`) ||
             localStorage.getItem(`hms_token_${liveId}`) ||
             "";
         }
 
-        if (!token) {
+        const requestHostJoinToken = async (): Promise<string> => {
           try {
-            const rawRes = await liveSocketService.joinLive(liveId);
+            const rawRes = await liveSocketService.joinLive(targetSessionId);
             const res = Array.isArray(rawRes) ? rawRes[0] : rawRes;
-            token = res?.data?.token || res?.token || "";
-            const liveObj = res?.data?.live || res?.live;
-            const hostJoinPoster = extractLivePosterUrl(liveObj);
-            if (hostJoinPoster) {
-              persistAndSetPoster(hostJoinPoster, liveObj?._id || liveId);
-            }
-            if (liveObj?.products && Array.isArray(liveObj.products)) {
-              setSocketProducts(liveObj.products);
-              if (typeof window !== "undefined") {
-                sessionStorage.setItem(`live_products_${liveObj._id || liveId}`, JSON.stringify(liveObj.products));
+
+            if (res && res.success === false) {
+              if (res.error === "LIVE_ALREADY_ENDED" || res.error === "LIVE_NOT_FOUND") {
+                liveSocketService.clearLastHostReconnectArgs();
+                if (typeof window !== "undefined") {
+                  sessionStorage.removeItem("current_host_live_id");
+                  localStorage.removeItem("current_host_live_id");
+                  sessionStorage.removeItem(`hms_token_${liveId}`);
+                  localStorage.removeItem(`hms_token_${liveId}`);
+                }
+                setIsLiveEnded(true);
+                toast.warn(res.message || "This live session is no longer active.");
+                return "";
               }
             }
+
+            const fresh = res?.data?.token || res?.token || "";
+            const liveObj = res?.data?.live || res?.live;
+            if (liveObj?._id) {
+              setActualLiveId(liveObj._id);
+            }
+            const hostJoinPoster = extractLivePosterUrl(liveObj);
+            if (hostJoinPoster) {
+              persistAndSetPoster(hostJoinPoster, liveObj?._id || targetSessionId);
+            }
+            if (liveObj?.title) {
+              setStreamTitle(liveObj.title);
+            }
+            if (typeof liveObj?.viewerCount === "number") {
+              setViewerCount(liveObj.viewerCount);
+            }
+            if (liveObj?.products && Array.isArray(liveObj.products)) {
+              const validHostJoinProducts = liveObj.products.filter(isValidLiveProduct);
+              setSocketProducts(validHostJoinProducts);
+              if (typeof window !== "undefined") {
+                const key = `live_products_${liveObj._id || targetSessionId}`;
+                if (validHostJoinProducts.length > 0) {
+                  sessionStorage.setItem(key, JSON.stringify(validHostJoinProducts));
+                } else {
+                  sessionStorage.removeItem(key);
+                }
+              }
+            }
+            const joinedMessages = liveObj?.messages || liveObj?.chats || liveObj?.chatMessages;
+            if (Array.isArray(joinedMessages) && joinedMessages.length > 0 && typeof window !== "undefined") {
+              sessionStorage.setItem(
+                `live_messages_${liveObj?._id || targetSessionId}`,
+                JSON.stringify(joinedMessages)
+              );
+            }
+            if (fresh && typeof window !== "undefined") {
+              sessionStorage.setItem(`hms_token_${liveObj?._id || targetSessionId}`, fresh);
+              localStorage.setItem(`hms_token_${liveObj?._id || targetSessionId}`, fresh);
+            }
+            return fresh;
           } catch (e) {
-            console.warn("Host fallback socket token error:", e);
+            console.warn("Host reconnect join check failed:", e instanceof Error ? e.message : "unknown error");
+            return "";
           }
+        };
+
+        if (!token) {
+          token = await requestHostJoinToken();
         }
 
-        if (token && isMounted && !isHMSConnected) {
+        if (token && isMounted && !isHMSConnected && !hmsJoinInProgressRef.current) {
+          hmsJoinInProgressRef.current = true;
           try {
             await hmsActions.join({
-              userName: (user as any)?.name || (user as any)?.username || "Host",
+              userName: resolvedLocalIdentity.name || "Host",
               authToken: token,
             });
-            hmsActions.setLocalVideoEnabled(isCameraOn);
-            hmsActions.setLocalAudioEnabled(isMicOn);
-          } catch (err) {
-            console.warn("HMS Host Join error:", err);
+            await hmsActions.setLocalVideoEnabled(isCameraOn);
+            await hmsActions.setLocalAudioEnabled(isMicOn);
+          } catch {
+            // Cached HMS token may have expired; clear stale token and retry once gracefully
+            if (typeof window !== "undefined") {
+              sessionStorage.removeItem(`hms_token_${targetSessionId}`);
+              localStorage.removeItem(`hms_token_${targetSessionId}`);
+              sessionStorage.removeItem(`hms_token_${liveId}`);
+              localStorage.removeItem(`hms_token_${liveId}`);
+            }
+            const retryToken = await requestHostJoinToken();
+            if (retryToken && isMounted && !isHMSConnected) {
+              try {
+                await hmsActions.join({
+                  userName: resolvedLocalIdentity.name || "Host",
+                  authToken: retryToken,
+                });
+                await hmsActions.setLocalVideoEnabled(isCameraOn);
+                await hmsActions.setLocalAudioEnabled(isMicOn);
+              } catch (retryErr) {
+                console.warn(
+                  "HMS Host Reconnect error:",
+                  retryErr instanceof Error ? retryErr.message : "connection failed"
+                );
+                toast.error("Unable to reconnect camera stream. Please check your connection.");
+              }
+            }
+          } finally {
+            hmsJoinInProgressRef.current = false;
           }
         }
       } else {
@@ -722,11 +966,17 @@ export default function LiveStreamPageView() {
               setHostUserId(typeof hostId === "string" ? hostId : hostId._id);
             }
 
-            const joinedProducts = liveObj?.products || res?.data?.products;
-            if (joinedProducts && Array.isArray(joinedProducts)) {
-              setSocketProducts(joinedProducts);
+            const joinedProducts = liveObj?.products ?? res?.data?.products;
+            if (Array.isArray(joinedProducts)) {
+              const validViewerJoinProducts = joinedProducts.filter(isValidLiveProduct);
+              setSocketProducts(validViewerJoinProducts);
               if (typeof window !== "undefined") {
-                sessionStorage.setItem(`live_products_${liveObj?._id || liveId}`, JSON.stringify(joinedProducts));
+                const key = `live_products_${liveObj?._id || liveId}`;
+                if (validViewerJoinProducts.length > 0) {
+                  sessionStorage.setItem(key, JSON.stringify(validViewerJoinProducts));
+                } else {
+                  sessionStorage.removeItem(key);
+                }
               }
             }
 
@@ -735,10 +985,11 @@ export default function LiveStreamPageView() {
             console.warn("Viewer socket join error:", err);
           }
         }
-        if (token && isMounted && !isHMSConnected) {
+        if (token && isMounted && !isHMSConnected && !hmsJoinInProgressRef.current) {
+          hmsJoinInProgressRef.current = true;
           try {
             await hmsActions.join({
-              userName: (user as any)?.name || (user as any)?.username || "Viewer",
+              userName: resolvedLocalIdentity.name || "Viewer",
               authToken: token,
             });
             // CRITICAL VIEWER RULE: Never publish local media for viewer (cohost handled separately)
@@ -746,6 +997,8 @@ export default function LiveStreamPageView() {
             hmsActions.setLocalAudioEnabled(false);
           } catch (err) {
             console.warn("HMS Viewer Join error:", err);
+          } finally {
+            hmsJoinInProgressRef.current = false;
           }
         }
       }
@@ -753,8 +1006,8 @@ export default function LiveStreamPageView() {
 
     initStreamSession();
 
-    // Socket Event Listeners
-    const socket = liveSocketService.connect();
+    // Socket Event Listeners (registered via service so listeners survive socket reconnects)
+    liveSocketService.connect();
 
     const handleViewerCountUpdated = (rawRes: any) => {
       const res = Array.isArray(rawRes) ? rawRes[0] : rawRes;
@@ -794,6 +1047,7 @@ export default function LiveStreamPageView() {
       setIsCohostProductModalOpen(false);
       setCohostInvite(null);
       toast.info("The live stream has ended.", { toastId: "live-ended-toast" });
+      liveSocketService.clearLastHostReconnectArgs();
       if (typeof window !== "undefined") {
         sessionStorage.removeItem("current_host_live_id");
         localStorage.removeItem("current_host_live_id");
@@ -803,6 +1057,15 @@ export default function LiveStreamPageView() {
         sessionStorage.removeItem(`host_camera_${liveId}`);
         sessionStorage.removeItem(`live_thumbnail_${liveId}`);
         localStorage.removeItem(`live_thumbnail_${liveId}`);
+        sessionStorage.removeItem(`live_messages_${liveId}`);
+        sessionStorage.removeItem(`live_viewer_count_${liveId}`);
+        sessionStorage.removeItem(`live_title_${liveId}`);
+        sessionStorage.removeItem(`live_products_${liveId}`);
+        if (actualLiveIdRef.current) {
+          sessionStorage.removeItem(`live_products_${actualLiveIdRef.current}`);
+        }
+        sessionStorage.removeItem("draft_live_stream");
+        localStorage.removeItem("draft_live_stream");
       }
       queryClient.invalidateQueries({ queryKey: ["lives"] });
       queryClient.refetchQueries({ queryKey: ["lives"] });
@@ -813,116 +1076,87 @@ export default function LiveStreamPageView() {
       }
     };
 
-    const handleHostReconnected = async (rawRes: any) => {
-      console.log("Socket event: live:host-reconnected received", rawRes);
-      const res = Array.isArray(rawRes) ? (typeof rawRes[0] === "string" ? rawRes[1] : rawRes[0]) : rawRes;
-      const resData = res?.data || res;
-      const liveData = resData?.live || res?.live;
-      const freshToken = resData?.token || res?.token;
-      const streamLiveId =
-        liveData?._id ||
-        liveData?.id ||
-        (typeof liveData === "string" ? liveData : "") ||
-        resData?.liveId ||
-        resData?.roomId ||
-        resData?._id ||
-        res?._id ||
-        liveId;
+    const handleHostReconnected = async (...args: any[]) => {
+      const session = parseReconnectSessionArgs(args);
+      if (!session.isValid) return;
+
+      persistReconnectedSessionState(session, true);
+
+      const streamLiveId = session.liveId || liveId;
+      const freshToken = session.token;
 
       setIsHost(true);
       if (streamLiveId) {
         setActualLiveId(streamLiveId);
-        if (typeof window !== "undefined") {
-          sessionStorage.setItem("current_host_live_id", streamLiveId);
-          localStorage.setItem("current_host_live_id", streamLiveId);
-        }
         if (!params?.id || params.id !== streamLiveId) {
           router.replace(`/live-stream/${streamLiveId}`);
         }
       }
-      const reconnectedPoster = extractLivePosterUrl(liveData);
-      if (reconnectedPoster) {
-        persistAndSetPoster(reconnectedPoster, streamLiveId);
+      if (session.poster) {
+        persistAndSetPoster(session.poster, streamLiveId);
       }
-      if (liveData?.host) {
-        const hId = typeof liveData.host === "string" ? liveData.host : liveData.host?._id || liveData.host?.id;
-        if (hId) setHostUserId(hId);
+      if (session.title) {
+        setStreamTitle(session.title);
       }
-      if (liveData?.products && Array.isArray(liveData.products)) {
-        setSocketProducts(liveData.products);
-        if (typeof window !== "undefined" && streamLiveId) {
-          sessionStorage.setItem(`live_products_${streamLiveId}`, JSON.stringify(liveData.products));
-        }
+      if (typeof session.viewerCount === "number") {
+        setViewerCount(session.viewerCount);
       }
+      if (session.hostId) {
+        setHostUserId(session.hostId);
+      }
+      setSocketProducts(session.products.filter(isValidLiveProduct));
 
-      if (typeof window !== "undefined") {
-        if (freshToken && streamLiveId) {
-          sessionStorage.setItem(`hms_token_${streamLiveId}`, freshToken);
-          localStorage.setItem(`hms_token_${streamLiveId}`, freshToken);
-        }
-      }
-
-      if (freshToken) {
+      if (freshToken && !isHMSConnected && !hmsJoinInProgressRef.current) {
+        hmsJoinInProgressRef.current = true;
         try {
-          await hmsActions.leave().catch(() => { });
           await hmsActions.join({
             authToken: freshToken,
-            userName: user?.name || user?.username || "Host",
+            userName: resolvedLocalIdentity.name || "Host",
           });
-          hmsActions.setLocalVideoEnabled(isCameraOn);
-          hmsActions.setLocalAudioEnabled(isMicOn);
+          await hmsActions.setLocalVideoEnabled(isCameraOn);
+          await hmsActions.setLocalAudioEnabled(isMicOn);
         } catch (e) {
-          console.warn("HMS Reconnect rejoin error:", e);
+          console.warn(
+            "HMS Reconnect rejoin error:",
+            e instanceof Error ? e.message : "join failed"
+          );
+        } finally {
+          hmsJoinInProgressRef.current = false;
         }
       }
     };
 
-    const handleReconnected = async (rawRes: any) => {
-      console.log("Socket event: live:reconnected received", rawRes);
-      const res = Array.isArray(rawRes) ? (typeof rawRes[0] === "string" ? rawRes[1] : rawRes[0]) : rawRes;
-      const resData = res?.data || res;
-      const liveData = resData?.live || res?.live;
-      const freshToken = resData?.token || res?.token;
-      const role = String(resData?.role || "").toLowerCase();
+    const handleReconnected = async (...args: any[]) => {
+      const session = parseReconnectSessionArgs(args);
+      if (!session.isValid) return;
+
+      const role = session.role;
       const isCohostRole = role === "co-host" || role === "cohost" || role === "co_host";
       const isHostRole = role === "host" || role === "broadcaster";
-      const streamLiveId =
-        liveData?._id ||
-        liveData?.id ||
-        (typeof liveData === "string" ? liveData : "") ||
-        resData?.liveId ||
-        resData?.roomId ||
-        resData?._id ||
-        res?._id ||
-        liveId;
+      const streamLiveId = session.liveId || liveId;
+      const freshToken = session.token;
+
+      if (isHostRole || isCohostRole) {
+        persistReconnectedSessionState(session, isHostRole);
+      }
 
       if (streamLiveId) {
         setActualLiveId(streamLiveId);
-        if (isHostRole && typeof window !== "undefined") {
-          sessionStorage.setItem("current_host_live_id", streamLiveId);
-          localStorage.setItem("current_host_live_id", streamLiveId);
-        }
         if (!params?.id || params.id !== streamLiveId) {
           router.replace(`/live-stream/${streamLiveId}`);
         }
       }
 
-      const genericReconnectPoster = extractLivePosterUrl(liveData);
-      if (genericReconnectPoster) {
-        persistAndSetPoster(genericReconnectPoster, streamLiveId);
+      if (session.poster) {
+        persistAndSetPoster(session.poster, streamLiveId);
       }
-
-      if (liveData?.products && Array.isArray(liveData.products)) {
-        setSocketProducts(liveData.products);
-        if (typeof window !== "undefined" && streamLiveId) {
-          sessionStorage.setItem(`live_products_${streamLiveId}`, JSON.stringify(liveData.products));
-        }
+      if (session.title) {
+        setStreamTitle(session.title);
       }
-
-      if (freshToken && typeof window !== "undefined" && streamLiveId) {
-        sessionStorage.setItem(`hms_token_${streamLiveId}`, freshToken);
-        localStorage.setItem(`hms_token_${streamLiveId}`, freshToken);
+      if (typeof session.viewerCount === "number") {
+        setViewerCount(session.viewerCount);
       }
+      setSocketProducts(session.products.filter(isValidLiveProduct));
 
       if (isCohostRole) {
         setIsCohost(true);
@@ -938,27 +1172,41 @@ export default function LiveStreamPageView() {
         setIsHost(true);
       }
 
-      if (freshToken) {
+      if (freshToken && !isHMSConnected && !hmsJoinInProgressRef.current) {
+        hmsJoinInProgressRef.current = true;
         try {
-          await hmsActions.leave().catch(() => { });
           await hmsActions.join({
             authToken: freshToken,
             userName:
-              (user as any)?.name ||
-              (user as any)?.username ||
+              resolvedLocalIdentity.name ||
               (isHostRole ? "Host" : isCohostRole ? "Co-Host" : "Viewer"),
           });
-          if (isHostRole || isCohostRole) {
-            await hmsActions.setLocalVideoEnabled(true);
-            await hmsActions.setLocalAudioEnabled(true);
-            setIsCameraOn(true);
-            setIsMicOn(true);
+          if (isHostRole) {
+            await hmsActions.setLocalVideoEnabled(isCameraOn);
+            await hmsActions.setLocalAudioEnabled(isMicOn);
+          } else if (isCohostRole) {
+            const savedCohostCam =
+              typeof window !== "undefined" &&
+              sessionStorage.getItem(`cohost_camera_${streamLiveId}`) === "true";
+            const savedCohostMic =
+              typeof window !== "undefined"
+                ? sessionStorage.getItem(`cohost_mic_${streamLiveId}`) !== "false"
+                : true;
+            setIsCameraOn(savedCohostCam);
+            setIsMicOn(savedCohostMic);
+            await hmsActions.setLocalVideoEnabled(savedCohostCam);
+            await hmsActions.setLocalAudioEnabled(savedCohostMic);
           } else {
-            hmsActions.setLocalVideoEnabled(false);
-            hmsActions.setLocalAudioEnabled(false);
+            await hmsActions.setLocalVideoEnabled(false);
+            await hmsActions.setLocalAudioEnabled(false);
           }
         } catch (e) {
-          console.warn("HMS Reconnect error:", e);
+          console.warn(
+            "HMS Reconnect error:",
+            e instanceof Error ? e.message : "join failed"
+          );
+        } finally {
+          hmsJoinInProgressRef.current = false;
         }
       }
     };
@@ -986,16 +1234,29 @@ export default function LiveStreamPageView() {
 
     const handleCohostAdded = (data: any) => {
       const resData = data?.data || data;
+      const cohostEntry = resData?.coHost || resData?.participant || resData;
 
-      const userId = resData?.userId || resData?.user?._id || resData?._id;
+      const userId =
+        cohostEntry?.userId ||
+        cohostEntry?.user?._id ||
+        cohostEntry?.user?.id ||
+        resData?.userId ||
+        resData?.user?._id ||
+        (!resData?.live && !resData?.title ? cohostEntry?._id : undefined);
+
       const lookupInfo = userId ? participantsLookupRef.current.get(String(userId)) : undefined;
       const resolvedName =
+        cohostEntry?.user?.name ||
+        cohostEntry?.username ||
         resData?.username ||
         resData?.user?.name ||
-        resData?.name ||
+        (!resData?.title ? cohostEntry?.name : undefined) ||
         lookupInfo?.name ||
         "Co-Host";
       const resolvedAvatar =
+        cohostEntry?.user?.profileImage ||
+        cohostEntry?.profileImage ||
+        cohostEntry?.avatar ||
         resData?.profileImage ||
         resData?.user?.profileImage ||
         resData?.avatar ||
@@ -1033,18 +1294,24 @@ export default function LiveStreamPageView() {
         refetchParticipantsRef.current?.();
 
         if (amIHost) {
-          const peer = hmsPeersRef.current.find((p) => p.customerUserId === userId);
-          if (peer) {
+          // Target the latest connected peer for this userId (handles reconnections where a stale peer is still timing out)
+          const matchingPeers = hmsPeersRef.current.filter(
+            (p) =>
+              !p.isLocal &&
+              (String(p.customerUserId) === String(userId) || String(p.id) === String(userId))
+          );
+          const targetPeer = matchingPeers[matchingPeers.length - 1];
+          if (targetPeer) {
             hmsActions
-              .changeRoleOfPeer(peer.id, cohostRoleName, true)
+              .changeRoleOfPeer(targetPeer.id, cohostRoleName, true)
               .then(() => { })
               .catch((err) => {
                 console.error(`[HMS ROLE] Role change failed:`, err);
               });
           } else {
             setPendingPromotions((prev) => {
-              if (prev.includes(userId)) return prev;
-              return [...prev, userId];
+              if (prev.includes(String(userId))) return prev;
+              return [...prev, String(userId)];
             });
           }
         }
@@ -1069,15 +1336,19 @@ export default function LiveStreamPageView() {
         toast.info("A co-host was removed from the stream.");
 
         if (amIHost) {
-          const peer = hmsPeersRef.current.find((p) => p.customerUserId === userId);
-          if (peer) {
+          const matchingPeers = hmsPeersRef.current.filter(
+            (p) =>
+              !p.isLocal &&
+              (String(p.customerUserId) === String(userId) || String(p.id) === String(userId))
+          );
+          matchingPeers.forEach((peer) => {
             hmsActions
               .changeRoleOfPeer(peer.id, viewerRoleName, true)
               .then(() => { })
               .catch((err) => {
                 console.error(`[HMS ROLE] Role change failed for peer ${peer.name}:`, err);
               });
-          }
+          });
         }
       }
     };
@@ -1136,36 +1407,41 @@ export default function LiveStreamPageView() {
           : [];
 
       if (prodsToMerge.length > 0) {
+        const validProdsToMerge = prodsToMerge.filter(isValidLiveProduct);
         toast.info("New products added to the live stream!");
-        setSocketProducts((prev) => {
-          const mergedMap = new Map<string, any>();
-          prev.forEach((item) => {
-            const id = resolveProductId(item);
-            if (id) mergedMap.set(id, item);
-          });
+        if (validProdsToMerge.length > 0) {
+          hasRealtimeProductMutationRef.current = true;
+          setSocketProducts((prev) => {
+            const mergedMap = new Map<string, any>();
+            prev.filter(isValidLiveProduct).forEach((item) => {
+              const id = resolveProductId(item);
+              if (id) mergedMap.set(id, item);
+            });
 
-          prodsToMerge.forEach((item) => {
-            const id = resolveProductId(item);
-            if (id) {
-              const existing = mergedMap.get(id);
-              if (existing && typeof existing === "object" && typeof item === "string") {
-                // Keep the richer existing object
-              } else if (existing && typeof existing === "object" && typeof item === "object") {
-                mergedMap.set(id, { ...existing, ...item });
+            validProdsToMerge.forEach((item, index) => {
+              const id = resolveProductId(item);
+              if (id) {
+                const existing = mergedMap.get(id);
+                if (existing && typeof existing === "object" && typeof item === "object") {
+                  mergedMap.set(id, { ...existing, ...item });
+                } else {
+                  mergedMap.set(id, item);
+                }
               } else {
-                mergedMap.set(id, item);
+                mergedMap.set(`added-${Date.now()}-${index}`, item);
               }
-            } else {
-              mergedMap.set(Math.random().toString(), item);
-            }
-          });
+            });
 
-          const updated = Array.from(mergedMap.values());
-          if (typeof window !== "undefined" && actualLiveId) {
-            sessionStorage.setItem(`live_products_${actualLiveId}`, JSON.stringify(updated));
-          }
-          return updated;
-        });
+            const updated = Array.from(mergedMap.values());
+            if (typeof window !== "undefined" && actualLiveId) {
+              sessionStorage.setItem(`live_products_${actualLiveId}`, JSON.stringify(updated));
+            }
+            return updated;
+          });
+        }
+        // Always refresh /lives query so populated product data stays in sync with the API
+        queryClient.invalidateQueries({ queryKey: ["lives"] });
+        refetch();
       }
     };
 
@@ -1186,70 +1462,79 @@ export default function LiveStreamPageView() {
         (removedId ? [removedId] : []);
 
       if (removedIds.length > 0) {
+        hasRealtimeProductMutationRef.current = true;
         setSocketProducts((prev) => {
-          const updated = prev.filter((p: any) => {
-            const pId = resolveProductId(p);
-            return !removedIds.includes(pId);
-          });
+          const updated = prev
+            .filter(isValidLiveProduct)
+            .filter((p: any) => {
+              const pId = resolveProductId(p);
+              return !removedIds.includes(pId);
+            });
           if (typeof window !== "undefined" && actualLiveId) {
-            sessionStorage.setItem(`live_products_${actualLiveId}`, JSON.stringify(updated));
+            if (updated.length > 0) {
+              sessionStorage.setItem(`live_products_${actualLiveId}`, JSON.stringify(updated));
+            } else {
+              sessionStorage.removeItem(`live_products_${actualLiveId}`);
+            }
           }
           return updated;
         });
+        queryClient.invalidateQueries({ queryKey: ["lives"] });
+        refetch();
       }
     };
 
-    socket.on("live:viewer-count-updated", handleViewerCountUpdated);
-    socket.on("live:ended", handleLiveEnded);
-    socket.on("live:host-reconnected", handleHostReconnected);
-    socket.on("live:reconnected", handleReconnected);
-    socket.on("live:viewer-reconnected", handleReconnected);
-    socket.on("live:cohost-invited", handleCohostInvited);
-    socket.on("live:cohost-added", handleCohostAdded);
-    socket.on("live:cohost-rejected", handleCohostRejected);
-    socket.on("live:cohost-removed", handleCohostRemoved);
-    socket.on("live:cohost-left", handleCohostRemoved);
-    socket.on("live:user-left", handleCohostRemoved);
-    socket.on("live:participant-left", handleCohostRemoved);
-    socket.on("live:cohost-muted", handleCohostMuted);
-    socket.on("live:cohost-unmuted", handleCohostUnmuted);
-    socket.on("live:products-added", handleProductAdded);
-    socket.on("live:products-updated", handleProductAdded);
-    socket.on("live:product-added", handleProductAdded);
-    socket.on("live:product-updated", handleProductAdded);
-    socket.on("live:cohost-products-added", handleProductAdded);
-    socket.on("live:cohost-product-added", handleProductAdded);
-    socket.on("live:products", handleProductAdded);
-    socket.on("live:add-products", handleProductAdded);
-    socket.on("live:products-removed", handleProductRemoved);
-    socket.on("live:product-removed", handleProductRemoved);
+    liveSocketService.on("live:viewer-count-updated", handleViewerCountUpdated);
+    liveSocketService.on("live:ended", handleLiveEnded);
+    liveSocketService.on("live:host-reconnected", handleHostReconnected);
+    liveSocketService.on("live:reconnected", handleReconnected);
+    liveSocketService.on("live:viewer-reconnected", handleReconnected);
+    liveSocketService.on("live:cohost-invited", handleCohostInvited);
+    liveSocketService.on("live:cohost-added", handleCohostAdded);
+    liveSocketService.on("live:cohost-rejected", handleCohostRejected);
+    liveSocketService.on("live:cohost-removed", handleCohostRemoved);
+    liveSocketService.on("live:cohost-left", handleCohostRemoved);
+    liveSocketService.on("live:user-left", handleCohostRemoved);
+    liveSocketService.on("live:participant-left", handleCohostRemoved);
+    liveSocketService.on("live:cohost-muted", handleCohostMuted);
+    liveSocketService.on("live:cohost-unmuted", handleCohostUnmuted);
+    liveSocketService.on("live:products-added", handleProductAdded);
+    liveSocketService.on("live:products-updated", handleProductAdded);
+    liveSocketService.on("live:product-added", handleProductAdded);
+    liveSocketService.on("live:product-updated", handleProductAdded);
+    liveSocketService.on("live:cohost-products-added", handleProductAdded);
+    liveSocketService.on("live:cohost-product-added", handleProductAdded);
+    liveSocketService.on("live:products", handleProductAdded);
+    liveSocketService.on("live:add-products", handleProductAdded);
+    liveSocketService.on("live:products-removed", handleProductRemoved);
+    liveSocketService.on("live:product-removed", handleProductRemoved);
 
     return () => {
       isMounted = false;
-      socket.off("live:viewer-count-updated", handleViewerCountUpdated);
-      socket.off("live:ended", handleLiveEnded);
-      socket.off("live:host-reconnected", handleHostReconnected);
-      socket.off("live:reconnected", handleReconnected);
-      socket.off("live:viewer-reconnected", handleReconnected);
-      socket.off("live:cohost-invited", handleCohostInvited);
-      socket.off("live:cohost-added", handleCohostAdded);
-      socket.off("live:cohost-rejected", handleCohostRejected);
-      socket.off("live:cohost-removed", handleCohostRemoved);
-      socket.off("live:cohost-left", handleCohostRemoved);
-      socket.off("live:user-left", handleCohostRemoved);
-      socket.off("live:participant-left", handleCohostRemoved);
-      socket.off("live:cohost-muted", handleCohostMuted);
-      socket.off("live:cohost-unmuted", handleCohostUnmuted);
-      socket.off("live:products-added", handleProductAdded);
-      socket.off("live:products-updated", handleProductAdded);
-      socket.off("live:product-added", handleProductAdded);
-      socket.off("live:product-updated", handleProductAdded);
-      socket.off("live:cohost-products-added", handleProductAdded);
-      socket.off("live:cohost-product-added", handleProductAdded);
-      socket.off("live:products", handleProductAdded);
-      socket.off("live:add-products", handleProductAdded);
-      socket.off("live:products-removed", handleProductRemoved);
-      socket.off("live:product-removed", handleProductRemoved);
+      liveSocketService.off("live:viewer-count-updated", handleViewerCountUpdated);
+      liveSocketService.off("live:ended", handleLiveEnded);
+      liveSocketService.off("live:host-reconnected", handleHostReconnected);
+      liveSocketService.off("live:reconnected", handleReconnected);
+      liveSocketService.off("live:viewer-reconnected", handleReconnected);
+      liveSocketService.off("live:cohost-invited", handleCohostInvited);
+      liveSocketService.off("live:cohost-added", handleCohostAdded);
+      liveSocketService.off("live:cohost-rejected", handleCohostRejected);
+      liveSocketService.off("live:cohost-removed", handleCohostRemoved);
+      liveSocketService.off("live:cohost-left", handleCohostRemoved);
+      liveSocketService.off("live:user-left", handleCohostRemoved);
+      liveSocketService.off("live:participant-left", handleCohostRemoved);
+      liveSocketService.off("live:cohost-muted", handleCohostMuted);
+      liveSocketService.off("live:cohost-unmuted", handleCohostUnmuted);
+      liveSocketService.off("live:products-added", handleProductAdded);
+      liveSocketService.off("live:products-updated", handleProductAdded);
+      liveSocketService.off("live:product-added", handleProductAdded);
+      liveSocketService.off("live:product-updated", handleProductAdded);
+      liveSocketService.off("live:cohost-products-added", handleProductAdded);
+      liveSocketService.off("live:cohost-product-added", handleProductAdded);
+      liveSocketService.off("live:products", handleProductAdded);
+      liveSocketService.off("live:add-products", handleProductAdded);
+      liveSocketService.off("live:products-removed", handleProductRemoved);
+      liveSocketService.off("live:product-removed", handleProductRemoved);
     };
   }, [liveId, isHost, amIHost, isHMSConnected, hmsActions]);
 
@@ -1260,8 +1545,13 @@ export default function LiveStreamPageView() {
     const promotedUserIds: string[] = [];
 
     pendingPromotions.forEach((userId) => {
-      // Find the peer in the room where customerUserId matches the user's ID
-      const peer = hmsPeers.find((p) => p.customerUserId === userId || p.id === userId);
+      // Find the latest connected peer in the room matching the user's ID
+      const matchingPeers = hmsPeers.filter(
+        (p) =>
+          !p.isLocal &&
+          (String(p.customerUserId) === String(userId) || String(p.id) === String(userId))
+      );
+      const peer = matchingPeers[matchingPeers.length - 1];
       if (peer) {
         const normalizedRole = peer.roleName?.toLowerCase() || "";
         if (normalizedRole === "co-host" || normalizedRole === "cohost" || normalizedRole === "co_host") {
@@ -1365,32 +1655,54 @@ export default function LiveStreamPageView() {
     const isCohostRole = currentRole === "co-host" || currentRole === "cohost" || currentRole === "co_host";
 
     if (isCohostRole) {
-      const enableMedia = async () => {
-        try {
-          setIsCohost(true);
+      setIsCohost(true);
+      if (!hasInitializedCohostMediaRef.current) {
+        hasInitializedCohostMediaRef.current = true;
+        const initCohostMedia = async () => {
+          try {
+            // Default camera OFF when co-host first joins; preserve only if explicitly turned ON in this session
+            const targetId = actualLiveIdRef.current || liveId;
+            const savedCam =
+              typeof window !== "undefined" &&
+              (sessionStorage.getItem(`cohost_camera_${targetId}`) === "true" ||
+                sessionStorage.getItem(`cohost_camera_${liveId}`) === "true");
+            const savedMic =
+              typeof window !== "undefined"
+                ? sessionStorage.getItem(`cohost_mic_${targetId}`) !== "false" &&
+                  sessionStorage.getItem(`cohost_mic_${liveId}`) !== "false"
+                : true;
 
-          await hmsActions.setLocalVideoEnabled(true);
-          await hmsActions.setLocalAudioEnabled(true);
+            setIsCameraOn(savedCam);
+            setIsMicOn(savedMic);
 
-          setIsCameraOn(true);
-          setIsMicOn(true);
-        } catch (error) {
-          console.error("[100ms Role Observer] Failed to enable local media publishing:", error);
-        }
-      };
+            await hmsActions.setLocalVideoEnabled(savedCam);
+            await hmsActions.setLocalAudioEnabled(savedMic);
+          } catch (error) {
+            console.error("[100ms Role Observer] Failed to initialize co-host media:", error);
+          }
+        };
 
-      enableMedia();
+        initCohostMedia();
+      }
     } else if (currentRole === viewerRoleName.toLowerCase()) {
+      hasInitializedCohostMediaRef.current = false;
       const disableMedia = async () => {
         try {
           setIsCohost(false);
           setIsCohostProductModalOpen(false);
-
-          await hmsActions.setLocalVideoEnabled(false);
-          await hmsActions.setLocalAudioEnabled(false);
+          if (typeof window !== "undefined") {
+            const targetId = actualLiveIdRef.current || liveId;
+            sessionStorage.removeItem(`cohost_camera_${liveId}`);
+            sessionStorage.removeItem(`cohost_camera_${targetId}`);
+            sessionStorage.removeItem(`cohost_mic_${liveId}`);
+            sessionStorage.removeItem(`cohost_mic_${targetId}`);
+          }
 
           setIsCameraOn(false);
           setIsMicOn(false);
+
+          await hmsActions.setLocalVideoEnabled(false);
+          await hmsActions.setLocalAudioEnabled(false);
         } catch (error) {
           console.error("[100ms Role Observer] Failed to disable local media publishing:", error);
         }
@@ -1398,7 +1710,7 @@ export default function LiveStreamPageView() {
 
       disableMedia();
     }
-  }, [localPeer?.roleName, hmsActions, viewerRoleName]);
+  }, [localPeer?.roleName, hmsActions, viewerRoleName, liveId]);
 
   const handleConfirmEndLive = async () => {
     try {
@@ -1424,6 +1736,18 @@ export default function LiveStreamPageView() {
         localStorage.removeItem(`live_thumbnail_${liveId}`);
         sessionStorage.removeItem(`live_thumbnail_${targetLiveId}`);
         localStorage.removeItem(`live_thumbnail_${targetLiveId}`);
+        sessionStorage.removeItem(`live_messages_${liveId}`);
+        sessionStorage.removeItem(`live_messages_${targetLiveId}`);
+        sessionStorage.removeItem(`live_viewer_count_${liveId}`);
+        sessionStorage.removeItem(`live_viewer_count_${targetLiveId}`);
+        sessionStorage.removeItem(`live_title_${liveId}`);
+        sessionStorage.removeItem(`live_title_${targetLiveId}`);
+        sessionStorage.removeItem(`live_room_id_${liveId}`);
+        sessionStorage.removeItem(`live_room_id_${targetLiveId}`);
+        sessionStorage.removeItem(`live_products_${liveId}`);
+        sessionStorage.removeItem(`live_products_${targetLiveId}`);
+        sessionStorage.removeItem("draft_live_stream");
+        localStorage.removeItem("draft_live_stream");
       }
       queryClient.invalidateQueries({ queryKey: ["lives"] });
       queryClient.refetchQueries({ queryKey: ["lives"] });
@@ -1537,6 +1861,12 @@ export default function LiveStreamPageView() {
         console.warn("HMS leave error:", e);
       }
       await liveSocketService.leaveLive(liveId);
+      if (typeof window !== "undefined") {
+        sessionStorage.removeItem(`live_products_${liveId}`);
+        if (actualLiveId) {
+          sessionStorage.removeItem(`live_products_${actualLiveId}`);
+        }
+      }
       queryClient.invalidateQueries({ queryKey: ["lives"] });
       queryClient.refetchQueries({ queryKey: ["lives"] });
       toast.info("You left the live stream.");
@@ -1664,10 +1994,13 @@ export default function LiveStreamPageView() {
             <div className="flex-1 overflow-hidden">
               <LiveVideoGrid
                 liveId={liveId}
-                isHost={isHost}
-                isCohost={isCohost}
+                isHost={amIHost}
+                isCohost={amICohost}
                 hostUserId={hostUserId}
-                currentUserName={(user as any)?.name || (user as any)?.username || ""}
+                currentUserId={resolvedLocalIdentity.id}
+                currentUserName={resolvedLocalIdentity.name}
+                currentUserAvatar={resolvedLocalIdentity.avatar}
+                participantProfiles={participantProfiles}
                 isMicOn={isMicOn}
                 isCameraOn={isCameraOn}
                 isMirrored={true}
@@ -1676,11 +2009,15 @@ export default function LiveStreamPageView() {
                 posterImage={streamThumbnail}
                 thumbnailUrl={streamThumbnail}
                 onToggleMic={async () => {
-                  if (isHost || isCohost) {
+                  if (amIHost || amICohost) {
                     const nextState = !isMicOn;
                     setIsMicOn(nextState);
                     if (typeof window !== "undefined") {
-                      sessionStorage.setItem(`host_mic_${liveId}`, nextState ? "true" : "false");
+                      const storageKey = amIHost ? `host_mic_${liveId}` : `cohost_mic_${liveId}`;
+                      sessionStorage.setItem(storageKey, nextState ? "true" : "false");
+                      if (!amIHost && actualLiveId) {
+                        sessionStorage.setItem(`cohost_mic_${actualLiveId}`, nextState ? "true" : "false");
+                      }
                     }
                     try {
                       if (isHMSConnected) {
@@ -1693,11 +2030,15 @@ export default function LiveStreamPageView() {
                   }
                 }}
                 onToggleCamera={async () => {
-                  if (isHost || isCohost) {
+                  if (amIHost || amICohost) {
                     const nextState = !isCameraOn;
                     setIsCameraOn(nextState);
                     if (typeof window !== "undefined") {
-                      sessionStorage.setItem(`host_camera_${liveId}`, nextState ? "true" : "false");
+                      const storageKey = amIHost ? `host_camera_${liveId}` : `cohost_camera_${liveId}`;
+                      sessionStorage.setItem(storageKey, nextState ? "true" : "false");
+                      if (!amIHost && actualLiveId) {
+                        sessionStorage.setItem(`cohost_camera_${actualLiveId}`, nextState ? "true" : "false");
+                      }
                     }
                     try {
                       if (isHMSConnected) {
@@ -1725,6 +2066,7 @@ export default function LiveStreamPageView() {
             products={activeLiveProducts}
             onAddToCart={handleAddToCart}
             onRefresh={async () => {
+              hasRealtimeProductMutationRef.current = false;
               setSocketProducts([]);
               await refetch();
             }}
@@ -1784,8 +2126,7 @@ export default function LiveStreamPageView() {
             try {
               const rawRes = await liveSocketService.acceptCohost(cohostInvite.liveId, localPeer?.id);
               const res = Array.isArray(rawRes) ? rawRes[0] : rawRes;
-              console.log("[Accept Co-Host Response]:", res);
-
+ 
               const resolvedLiveId =
                 res?.data?.live?._id ||
                 res?.data?.live?.id ||
@@ -1797,6 +2138,16 @@ export default function LiveStreamPageView() {
 
               if (resolvedLiveId) {
                 setActualLiveId(resolvedLiveId);
+              }
+
+              // Ensure every newly joined co-host starts with camera OFF by default
+              hasInitializedCohostMediaRef.current = false;
+              setIsCameraOn(false);
+              if (typeof window !== "undefined") {
+                sessionStorage.setItem(`cohost_camera_${liveId}`, "false");
+                if (resolvedLiveId) {
+                  sessionStorage.setItem(`cohost_camera_${resolvedLiveId}`, "false");
+                }
               }
 
               toast.info("Accepted co-host invitation. Connecting to stream...");
@@ -1830,14 +2181,18 @@ export default function LiveStreamPageView() {
         onClose={() => setIsCohostProductModalOpen(false)}
         onSuccess={(addedProductIds, returnedProducts) => {
           console.log("[Co-Host] Products added to live:", addedProductIds, returnedProducts);
-          if (Array.isArray(returnedProducts) && returnedProducts.length > 0) {
+          const validReturned = Array.isArray(returnedProducts)
+            ? returnedProducts.filter(isValidLiveProduct)
+            : [];
+          if (validReturned.length > 0) {
+            hasRealtimeProductMutationRef.current = true;
             setSocketProducts((prev) => {
               const map = new Map<string, any>();
-              prev.forEach((item) => {
+              prev.filter(isValidLiveProduct).forEach((item) => {
                 const id = resolveProductId(item);
                 if (id) map.set(id, item);
               });
-              returnedProducts.forEach((item) => {
+              validReturned.forEach((item) => {
                 const id = resolveProductId(item);
                 if (id) {
                   const existing = map.get(id);

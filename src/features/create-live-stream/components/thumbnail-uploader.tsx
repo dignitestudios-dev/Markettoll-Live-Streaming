@@ -5,7 +5,7 @@ import { Image as ImageIcon, Upload, X } from "lucide-react";
 import { toast } from "react-toastify";
 
 interface ThumbnailUploaderProps {
-  value: File | string | null;
+  value?: File | string | null;
   onChange: (file: File | null) => void;
   error?: string;
 }
@@ -82,7 +82,8 @@ export default function ThumbnailUploader({
         </div>
         <div className="flex flex-col">
           <label className="text-[17px] font-bold text-[#0D1E40] leading-snug tracking-tight">
-            Thumbnail <span className="text-[#EF4444]">*</span>
+            Thumbnail{" "}
+            <span className="text-[13px] font-normal text-[#64748B]">(Optional)</span>
           </label>
           <p className="text-[13px] text-[#64748B] mt-0.5">
             Add a cover image for your live stream.

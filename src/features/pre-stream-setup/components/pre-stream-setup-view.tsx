@@ -7,6 +7,7 @@ import { toast } from "react-toastify";
 import VideoPreviewCard from "./video-preview-card";
 import StreamStatusCard from "./stream-status-card";
 import { liveSocketService } from "@/features/live-stream/services/live-socket.service";
+import { isValidLiveProduct } from "@/features/home/api/lives.service";
 import queryClient from "@/lib/query-client";
 
 export default function PreStreamSetupView() {
@@ -75,11 +76,11 @@ export default function PreStreamSetupView() {
     try {
       setIsStarting(true);
 
-      const title = draftData.title || "Live Stream Broadcast";
-      const description = draftData.description || "Live shopping broadcast session";
+      const title = draftData.title?.trim() || "Live Stream Broadcast";
+      const description = draftData.description?.trim() || "";
       const category = draftData.category || "General";
       const products = draftData.products || [];
-      const thumbnail = draftData.thumbnail || "";
+      const thumbnail = draftData.thumbnail?.trim() || "";
 
       const res = await liveSocketService.createLive({
         title,
@@ -106,8 +107,10 @@ export default function PreStreamSetupView() {
       if (typeof window !== "undefined") {
         if (hostToken) {
           sessionStorage.setItem(`hms_token_${liveId}`, hostToken);
+          localStorage.setItem(`hms_token_${liveId}`, hostToken);
         }
         sessionStorage.setItem("current_host_live_id", liveId);
+        localStorage.setItem("current_host_live_id", liveId);
         sessionStorage.setItem(`host_mic_${liveId}`, isMicOn ? "true" : "false");
         sessionStorage.setItem(`host_camera_${liveId}`, isCameraOn ? "true" : "false");
         const createdLiveObj = res.data?.live;
@@ -123,10 +126,16 @@ export default function PreStreamSetupView() {
             // ignore storage quota errors
           }
         }
-        const createdProducts = res.data?.live?.products || products || [];
+        const createdProducts = Array.isArray(res.data?.live?.products)
+          ? res.data.live.products.filter(isValidLiveProduct)
+          : [];
         if (createdProducts.length > 0) {
           sessionStorage.setItem(`live_products_${liveId}`, JSON.stringify(createdProducts));
+        } else {
+          sessionStorage.removeItem(`live_products_${liveId}`);
         }
+        sessionStorage.removeItem("draft_live_stream");
+        localStorage.removeItem("draft_live_stream");
       }
 
       queryClient.invalidateQueries({ queryKey: ["lives"] });

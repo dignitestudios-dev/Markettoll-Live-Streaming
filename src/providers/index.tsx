@@ -54,13 +54,20 @@ function AuthRehydrator({ children }: { children: React.ReactNode }) {
         window.history.replaceState({}, "", url.pathname + url.search);
       } else {
         // Fallback to normal rehydration
-        const token = localStorage.getItem("auth-token");
-        const userStr = localStorage.getItem("user") || localStorage.getItem("auth-user");
+        const token = Cookies.get("auth-token") || localStorage.getItem("auth-token");
+        const userStr = localStorage.getItem("user") || localStorage.getItem("auth-user") || Cookies.get("user");
         if (token && userStr) {
           try {
             const user: User = JSON.parse(userStr);
+            if (!Cookies.get("auth-token")) {
+              Cookies.set("auth-token", token, { path: "/" });
+            }
+            if (!localStorage.getItem("auth-token")) {
+              localStorage.setItem("auth-token", token);
+            }
             dispatch(setCredentials({ user, accessToken: token }));
           } catch {
+            Cookies.remove("auth-token");
             localStorage.removeItem("auth-token");
             localStorage.removeItem("auth-user");
             localStorage.removeItem("user");

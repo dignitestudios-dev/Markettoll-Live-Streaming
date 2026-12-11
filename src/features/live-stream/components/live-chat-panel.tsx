@@ -37,13 +37,97 @@ export default function LiveChatPanel({
     "/upload-profile-image-icon.png";
   const myName = user?.name || user?.username || currentUsername || (isHost ? "Host" : "User");
 
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const normalizeRawChatMessages = (rawList: any[]): ChatMessage[] => {
+    if (!Array.isArray(rawList)) return [];
+    const seen = new Set<string>();
+    const normalized: ChatMessage[] = [];
+
+    rawList.forEach((item, index) => {
+      if (!item || typeof item !== "object") return;
+      const text = String(item.message || item.text || "").trim();
+      if (!text) return;
+
+      const id = String(item.id || item._id || `restored-${index}-${item.createdAt || ""}`);
+      if (seen.has(id)) return;
+      seen.add(id);
+
+      const senderId = String(item.sender || item.userId || item.user?._id || "");
+      const isCurrentUserMsg = Boolean(currentUserId && senderId === currentUserId);
+
+      normalized.push({
+        id,
+        sender: senderId || (isCurrentUserMsg ? "current-user" : "user-id"),
+        username:
+          item.username ||
+          item.name ||
+          item.senderName ||
+          item.user?.name ||
+          item.user?.username ||
+          (isCurrentUserMsg ? myName : "User"),
+        avatar:
+          item.avatar ||
+          item.profileImage ||
+          item.user?.profileImage ||
+          item.user?.avatar ||
+          item.user?.image ||
+          (isCurrentUserMsg ? userAvatar : "") ||
+          "/upload-profile-image-icon.png",
+        role: item.role || (isCurrentUserMsg && isHost ? "host" : "viewer"),
+        message: text,
+        createdAt: item.createdAt || new Date().toISOString(),
+      });
+    });
+
+    return normalized;
+  };
+
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    if (typeof window !== "undefined" && liveId) {
+      try {
+        const stored = sessionStorage.getItem(`live_messages_${liveId}`);
+        if (stored) {
+          return normalizeRawChatMessages(JSON.parse(stored));
+        }
+      } catch {
+        // ignore storage parse issues
+      }
+    }
+    return [];
+  });
   const [inputMessage, setInputMessage] = useState("");
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
 
+  // Sync restored messages if liveId changes on route normalization
+  useEffect(() => {
+    if (typeof window === "undefined" || !liveId) return;
+    try {
+      const stored = sessionStorage.getItem(`live_messages_${liveId}`);
+      if (stored) {
+        const restored = normalizeRawChatMessages(JSON.parse(stored));
+        if (restored.length > 0) {
+          setMessages((prev) => (prev.length === 0 ? restored : prev));
+        }
+      }
+    } catch {
+      // ignore storage parse issues
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveId]);
+
+  // Persist active chat messages in sessionStorage so refreshes/reconnects retain chat history
+  useEffect(() => {
+    if (typeof window === "undefined" || !liveId || messages.length === 0) return;
+    try {
+      const recent = messages.slice(-100);
+      sessionStorage.setItem(`live_messages_${liveId}`, JSON.stringify(recent));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [messages, liveId]);
+
   // Socket listener for new messages
   useEffect(() => {
-    const socket = liveSocketService.connect();
+    liveSocketService.connect();
 
     const handleNewMessage = (res: any) => {
       const msgData = res?.data || res;
@@ -103,10 +187,10 @@ export default function LiveChatPanel({
       });
     };
 
-    socket.on("live:new-message", handleNewMessage);
+    liveSocketService.on("live:new-message", handleNewMessage);
 
     return () => {
-      socket.off("live:new-message", handleNewMessage);
+      liveSocketService.off("live:new-message", handleNewMessage);
     };
   }, [liveId, isHost, myName, currentUserId, userAvatar]);
 

@@ -72,13 +72,16 @@ export function useLogin() {
 
           // Send FCM token in background without blocking navigation
           if (fcmToken && parsedUser.token) {
-            sendFcmToken(fcmToken, parsedUser.token).catch(() => {});
+            sendFcmToken(fcmToken, parsedUser.token).catch(() => { });
           }
 
-          // Redirect
+          // Redirect (prefer active reconnected host stream if present)
+          const activeHostLiveId = sessionStorage.getItem("current_host_live_id");
           const urlParams = new URLSearchParams(window.location.search);
           const redirectParam = urlParams.get("redirect");
-          const targetPath = redirectParam || (parsedUser.role === "client" ? "/" : "/dashboard");
+          const targetPath = activeHostLiveId
+            ? `/live-stream/${activeHostLiveId}`
+            : redirectParam || (parsedUser.role === "client" ? "/" : "/dashboard");
           router.push(targetPath);
         } else {
           const msg = "Invalid or incomplete user object in SSO token";
@@ -104,6 +107,11 @@ export function useLogin() {
     const token = Cookies.get("auth-token") || (typeof window !== "undefined" ? localStorage.getItem("auth-token") : "");
     if (token) {
       const timer = setTimeout(() => {
+        const activeHostLiveId = sessionStorage.getItem("current_host_live_id");
+        if (activeHostLiveId) {
+          router.replace(`/live-stream/${activeHostLiveId}`);
+          return;
+        }
         const urlParams = new URLSearchParams(window.location.search);
         const redirectParam = urlParams.get("redirect");
         router.replace(redirectParam || "/");
@@ -113,7 +121,7 @@ export function useLogin() {
   }, [router]);
 
   useEffect(() => {
-    
+
     async function getFcm() {
       try {
         const token = await getFcmToken();
@@ -125,7 +133,7 @@ export function useLogin() {
       }
     }
     getFcm();
-  
+
   }, []);
 
   const onSubmit = async (values: LoginInput) => {
@@ -152,13 +160,16 @@ export function useLogin() {
 
         // 3. Send FCM token in background without blocking navigation
         if (fcmToken && jwtToken) {
-          sendFcmToken(fcmToken, jwtToken).catch(() => {});
+          sendFcmToken(fcmToken, jwtToken).catch(() => { });
         }
 
-        // 4. Instant navigation
+        // 4. Instant navigation (prefer active reconnected host stream if present)
+        const activeHostLiveId = sessionStorage.getItem("current_host_live_id");
         const urlParams = new URLSearchParams(window.location.search);
         const redirectParam = urlParams.get("redirect");
-        const targetPath = redirectParam || (userData?.role === "client" ? "/" : "/dashboard");
+        const targetPath = activeHostLiveId
+          ? `/live-stream/${activeHostLiveId}`
+          : redirectParam || (userData?.role === "client" ? "/" : "/dashboard");
         router.push(targetPath);
       } else {
         const msg = response?.message || "Login failed";
