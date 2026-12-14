@@ -78,7 +78,7 @@ export default function PreStreamSetupView() {
 
       const title = draftData.title?.trim() || "Live Stream Broadcast";
       const description = draftData.description?.trim() || "";
-      const category = draftData.category || "General";
+      const category = draftData.category?.trim() || "";
       const products = draftData.products || [];
       const thumbnail = draftData.thumbnail?.trim() || "";
 

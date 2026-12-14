@@ -255,13 +255,14 @@ class LiveSocketService {
     tags?: string[];
     visibility?: string;
   }) {
+    const trimmedCategory = data.category?.trim() || "";
     const trimmedDescription = data.description?.trim() || "";
     const trimmedThumbnail = data.thumbnail?.trim() || "";
 
     return this.emitWithAck("live:create", {
       title: data.title.trim(),
-      category: data.category || "General",
       products: data.products || [],
+      ...(trimmedCategory ? { category: trimmedCategory } : {}),
       ...(trimmedDescription ? { description: trimmedDescription } : {}),
       ...(trimmedThumbnail ? { thumbnail: trimmedThumbnail } : {}),
       ...(data.tags ? { tags: data.tags } : {}),

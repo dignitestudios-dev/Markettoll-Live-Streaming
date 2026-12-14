@@ -29,7 +29,7 @@ export interface SelectableProduct {
 export interface CreateLiveStreamFormData {
   title: string;
   description?: string;
-  category: string;
+  category?: string;
   thumbnail?: File | string | null;
   selectedProductIds: string[];
 }

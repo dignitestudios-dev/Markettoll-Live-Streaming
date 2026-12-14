@@ -119,7 +119,8 @@ export default function StreamInfoForm({
         {/* Category */}
         <div className="w-full flex flex-col gap-1.5">
           <label className="text-[13.5px] font-semibold text-[#0F1E3A]">
-            Category <span className="text-[#EF4444]">*</span>
+            Category{" "}
+            <span className="text-xs font-normal text-[#64748B]">(Optional)</span>
           </label>
           <Controller
             name="category"

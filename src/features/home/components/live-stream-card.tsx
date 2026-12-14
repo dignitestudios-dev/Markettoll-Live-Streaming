@@ -106,11 +106,13 @@ export default function LiveStreamCard({
               <h3 className="text-[14px] font-semibold text-[#101828] leading-[20px] truncate group-hover:text-[#0098EA] transition-colors">
                 {stream.streamerName}
               </h3>
-              <div>
-                <span className="inline-block bg-[#F3F4F6] text-[#4A5565] text-[12px] font-normal px-[8px] py-[2px] rounded-full">
-                  {stream.category}
-                </span>
-              </div>
+              {stream.category && (
+                <div>
+                  <span className="inline-block bg-[#F3F4F6] text-[#4A5565] text-[12px] font-normal px-[8px] py-[2px] rounded-full">
+                    {stream.category}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 

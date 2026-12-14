@@ -58,7 +58,7 @@ export default function CreateLiveStreamView() {
         const draftPayload = JSON.stringify({
           title: data.title.trim(),
           description: (data.description || "").trim(),
-          category: data.category,
+          category: (data.category || "").trim(),
           products: data.selectedProductIds || [],
           thumbnail: thumbnailUrl,
           posterImage: thumbnailUrl,

@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import { useProductCategoriesQuery } from "../api/product-categories.queries";
-import { ChevronDown, Check, Search, Folder } from "lucide-react";
+import { ChevronDown, Check, Search, Folder, X } from "lucide-react";
 
 interface CategoryCustomDropdownProps {
   value: string;
@@ -74,19 +74,42 @@ export default function CategoryCustomDropdown({
 
           <span
             className={`truncate ${
-              value ? "text-[#0F1E3A] font-medium" : "text-[#475569] font-normal"
+              value ? "text-[#0F1E3A] font-medium" : "text-[#7C8BA1] font-normal"
             }`}
           >
-            {value || "Select Category"}
+            {value || "Select Category (optional)"}
           </span>
         </div>
 
-        <ChevronDown
-          className={`w-[18px] h-[18px] text-[#334155] transition-transform duration-200 shrink-0 ${
-            isOpen ? "rotate-180 text-[#0B57D0]" : ""
-          }`}
-          strokeWidth={2}
-        />
+        <div className="flex items-center gap-1.5 shrink-0">
+          {value && (
+            <span
+              role="button"
+              tabIndex={0}
+              title="Clear category"
+              onClick={(e) => {
+                e.stopPropagation();
+                onChange("");
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onChange("");
+                }
+              }}
+              className="w-5 h-5 rounded-full hover:bg-slate-100 text-[#64748B] hover:text-red-500 flex items-center justify-center transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </span>
+          )}
+          <ChevronDown
+            className={`w-[18px] h-[18px] text-[#334155] transition-transform duration-200 shrink-0 ${
+              isOpen ? "rotate-180 text-[#0B57D0]" : ""
+            }`}
+            strokeWidth={2}
+          />
+        </div>
       </button>
 
       {/* Custom Dropdown Menu Panel */}

@@ -11,9 +11,7 @@ export const createLiveStreamSchema = z.object({
     .max(500, "Description cannot exceed 500 characters")
     .optional()
     .or(z.literal("")),
-  category: z
-    .string()
-    .min(1, "Please select a category for your live stream"),
+  category: z.string().optional().or(z.literal("")),
   thumbnail: z
     .any()
     .optional()

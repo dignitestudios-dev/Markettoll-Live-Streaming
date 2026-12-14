@@ -72,10 +72,10 @@ export default function HomeView() {
         .map((item: any) => {
           const categoryName =
             typeof item.category === "object" && item.category !== null
-              ? (item.category as any)?.name || (item.category as any)?.title || "General"
-              : typeof item.category === "string" && item.category
-              ? item.category
-              : "General";
+              ? (item.category as any)?.name || (item.category as any)?.title || ""
+              : typeof item.category === "string" && item.category.trim()
+              ? item.category.trim()
+              : "";
 
           const products: LiveProduct[] = Array.isArray(item.products)
             ? item.products
@@ -384,9 +384,11 @@ export default function HomeView() {
                   <span className="text-xs font-semibold opacity-90">
                     {activeStreamModal.streamerName}
                   </span>
-                  <span className="text-xs opacity-70">
-                    • {activeStreamModal.category}
-                  </span>
+                  {activeStreamModal.category && (
+                    <span className="text-xs opacity-70">
+                      • {activeStreamModal.category}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
