@@ -8,6 +8,9 @@ import {
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  if (pathname.startsWith("/.well-known")) {
+    return NextResponse.next();
+  }
   const token = request.cookies.get("auth-token")?.value;
 
   const isProtected = PROTECTED_ROUTES.some((route) =>
@@ -35,5 +38,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\..*).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|\\.well-known|.*\\..*).*)"],
 };

@@ -1,0 +1,15 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.dignitestudios.markettoll",
+      "sha256_cert_fingerprints": [
+        "9F:7C:64:39:E4:61:03:95:79:7D:8D:A0:93:A5:B0:C9:0B:11:EF:F6:0C:8F:3C:28:32:5D:C7:24:7D:69:A5:66",
+        "9F:8D:A5:5C:32:B8:91:87:F8:9A:F8:9B:BB:DC:1B:B0:B8:7A:5B:29:A2:53:4D:D8:CF:F5:74:B3:03:8B:F6:88"
+      ]
+    }
+  }
+]

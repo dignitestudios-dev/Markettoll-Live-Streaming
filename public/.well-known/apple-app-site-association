@@ -1,0 +1,25 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appID": "FXSJ8DHW7L.com.dignitestudios.markettoll",
+        "appIDs": [
+          "FXSJ8DHW7L.com.dignitestudios.markettoll"
+        ],
+        "paths": [
+          "/live-stream/*",
+          "/live/*"
+        ],
+        "components": [
+          {
+            "/": "/live-stream/*"
+          },
+          {
+            "/": "/live/*"
+          }
+        ]
+      }
+    ]
+  }
+}
