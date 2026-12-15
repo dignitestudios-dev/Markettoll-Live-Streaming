@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import ProductSelectCard from "./product-select-card";
-import { Search, ShoppingCart } from "lucide-react";
+import { Search, ShoppingCart, RefreshCw } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useSellerProductsInfiniteQuery } from "../api/seller-products.queries";
 import { SelectableProduct } from "../types/create-live-stream.types";
@@ -38,10 +38,14 @@ export default function ProductSelectorGrid({
   const {
     data,
     isLoading,
+    isFetching,
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
+    refetch,
   } = useSellerProductsInfiniteQuery(userId);
+
+  const isRefreshingProducts = isFetching && !isLoading && !isFetchingNextPage;
 
   // Flatten all fetched pages and de-duplicate by product id
   const displayProducts = useMemo(() => {
@@ -155,8 +159,24 @@ export default function ProductSelectorGrid({
           </div>
         </div>
 
-        {/* Selected Products Counter Pill */}
+        {/* Selected Products Counter Pill & Refresh Button */}
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              if (!isFetching) {
+                void refetch();
+              }
+            }}
+            disabled={isFetching}
+            aria-label="Refresh products"
+            title="Refresh products"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-[#F4F8FD] hover:bg-[#E5F0FF] text-[#0B57D0] border border-[#D4E6FF] text-xs font-semibold transition-all cursor-pointer active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingProducts ? "animate-spin" : ""}`} />
+            {isRefreshingProducts && <span className="hidden sm:inline">Refreshing...</span>}
+          </button>
+
           {selectedProductIds?.length > 0 && (
             <button
               type="button"
@@ -196,7 +216,7 @@ export default function ProductSelectorGrid({
         style={{ maxHeight: "max(340px, calc(100dvh - 210px))" }}
       >
       {/* Loading Skeleton State */}
-      {isLoading ? (
+      {isLoading || (isRefreshingProducts && displayProducts.length === 0) ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
           {Array.from({ length: 4 }).map((_, i) => (
             <div

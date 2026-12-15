@@ -37,7 +37,7 @@ export default function ChooseDeliveryModal({
           <IoClose className="w-full h-full" />
         </button>
 
-        <h2 className="text-xl font-extrabold text-[#0098EA]">Select type</h2>
+        <h2 className="text-xl font-extrabold text-[#0098EA]">Select Method</h2>
 
         <div className="flex flex-col gap-3">
           <button
@@ -49,7 +49,7 @@ export default function ChooseDeliveryModal({
               <div className="w-9 h-9 rounded-full bg-[#0098EA] flex items-center justify-center p-2 text-white">
                 <GiCardPickup className="w-full h-full text-white" />
               </div>
-              <span className="text-sm font-semibold">Pickup</span>
+              <span className="text-sm font-semibold">Self Pickup</span>
             </div>
             <MdOutlineKeyboardArrowRight className="text-2xl text-gray-500" />
           </button>

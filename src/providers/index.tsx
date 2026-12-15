@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { QueryClientProvider, useIsFetching } from "@tanstack/react-query";
 import { Provider } from "react-redux";
 import { ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
@@ -10,6 +10,7 @@ import Cookies from "js-cookie";
 import { store, useAppDispatch } from "@/store";
 import { setCredentials } from "@/store/slices/auth.slice";
 import GlobalLiveReconnectListener from "@/features/live-stream/components/global-live-reconnect-listener";
+import queryClient from "@/lib/query-client";
 
 function AuthRehydrator({ children }: { children: React.ReactNode }) {
   const dispatch = useAppDispatch();
@@ -80,21 +81,29 @@ function AuthRehydrator({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-export default function Providers({ children }: { children: React.ReactNode }) {
-  const [queryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: { staleTime: 1000 * 60 * 5, retry: 1 },
-        },
-      })
-  );
+function GlobalQueryLoadingBar() {
+  const activeFetches = useIsFetching();
+  if (activeFetches <= 0) return null;
 
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-label="Refreshing data"
+      className="fixed top-0 left-0 right-0 z-[100] h-[2.5px] overflow-hidden bg-[#0098EA]/20 pointer-events-none"
+    >
+      <div className="h-full w-full bg-gradient-to-r from-[#0098EA] via-[#00B4FF] to-[#003DAC] animate-pulse" />
+    </div>
+  );
+}
+
+export default function Providers({ children }: { children: React.ReactNode }) {
   return (
     <Provider store={store}>
       <QueryClientProvider client={queryClient}>
         <HMSRoomProvider>
           <AuthRehydrator>
+            <GlobalQueryLoadingBar />
             <GlobalLiveReconnectListener />
             {children}
             <ToastContainer position="top-right" autoClose={3000} />

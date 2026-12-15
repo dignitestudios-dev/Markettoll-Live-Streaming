@@ -2,7 +2,7 @@
 
 import { fetchLiveStreamsAPI } from "@/features/home/api/lives.service";
 import queryClient from "@/lib/query-client";
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   IoCartOutline,
   IoHeartOutline,
@@ -28,8 +28,11 @@ export interface LiveProductItem {
 
 interface LiveProductsCarouselProps {
   products?: LiveProductItem[];
+  addedToCartIds?: string[];
   onAddToCart?: (product: LiveProductItem) => void;
   onRefresh?: () => void | Promise<void>;
+  isLoading?: boolean;
+  isRefreshing?: boolean;
   showAddToCart?: boolean;
   canAddProducts?: boolean;
   onAddProducts?: () => void;
@@ -37,20 +40,58 @@ interface LiveProductsCarouselProps {
 
 export default function LiveProductsCarousel({
   products = [],
+  addedToCartIds = [],
   onAddToCart,
   onRefresh,
+  isLoading = false,
+  isRefreshing: externalRefreshing = false,
   showAddToCart = true,
   canAddProducts = false,
   onAddProducts,
 }: LiveProductsCarouselProps) {
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [localRefreshing, setLocalRefreshing] = useState(false);
+  const isBusy = localRefreshing || externalRefreshing;
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [hasOverflow, setHasOverflow] = useState(false);
 
-  if ((!products || products.length === 0) && !canAddProducts) {
+  // Show "Scroll for more" only when the product container actually overflows
+  // (horizontal strip → scrollWidth > clientWidth; also checks scrollHeight > clientHeight).
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) {
+      setHasOverflow(false);
+      return;
+    }
+
+    const measure = () => {
+      const overflowing =
+        el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1;
+      setHasOverflow((prev) => (prev === overflowing ? prev : overflowing));
+    };
+
+    measure();
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      observer.observe(el);
+      Array.from(el.children).forEach((child) => observer!.observe(child));
+    }
+    window.addEventListener("resize", measure);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [products, isLoading, isBusy]);
+
+  if ((!products || products.length === 0) && !canAddProducts && !isLoading && !isBusy) {
     return null;
   }
 
   const handleRefresh = async () => {
-    setIsRefreshing(true);
+    if (isBusy) return;
+    setLocalRefreshing(true);
     try {
       if (onRefresh) {
         await onRefresh();
@@ -60,7 +101,7 @@ export default function LiveProductsCarousel({
     } catch (error) {
       console.error("Failed to refresh live products:", error);
     } finally {
-      setIsRefreshing(false);
+      setLocalRefreshing(false);
     }
   };
 
@@ -76,7 +117,7 @@ export default function LiveProductsCarousel({
         </div>
 
         <div className="flex items-center gap-3">
-          {products.length > 0 && (
+          {products.length > 0 && hasOverflow && (
             <span className="text-[11px] text-gray-400 font-medium hover:text-white cursor-pointer transition-colors">
               Scroll for more &rarr;
             </span>
@@ -94,42 +135,37 @@ export default function LiveProductsCarousel({
           )}
 
           {/* Refresh Button */}
-         {/* Refresh Button */}
-{/* <button
-  type="button"
-  onClick={handleRefresh}
-  disabled={isRefreshing}
-  aria-label="Refresh products"
-  className="
-    group/refresh
-    flex items-center justify-center
-    w-9 h-9
-    rounded-full
-    bg-[#0098EA]/15
-    border border-[#0098EA]/30
-    text-[#0098EA]
-    shadow-lg shadow-[#0098EA]/10
-    hover:bg-[#0098EA]
-    hover:border-[#0098EA]
-    hover:text-white
-    active:scale-90
-    transition-all duration-200
-    cursor-pointer
-    disabled:opacity-70
-    disabled:cursor-not-allowed
-  "
->
-  <IoRefreshOutline
-    className={`text-xl ${
-      isRefreshing ? "animate-spin" : ""
-    }`}
-  />
-</button> */}
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={isBusy}
+            aria-label="Refresh products"
+            title="Refresh live products"
+            className="flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-full bg-[#0098EA]/15 border border-[#0098EA]/30 text-[#0098EA] hover:bg-[#0098EA] hover:border-[#0098EA] hover:text-white active:scale-95 transition-all duration-200 cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed"
+          >
+            <IoRefreshOutline
+              className={`text-sm sm:text-base ${isBusy ? "animate-spin" : ""}`}
+            />
+            {isBusy && (
+              <span className="text-[11px] font-semibold hidden sm:inline">
+                Refreshing...
+              </span>
+            )}
+          </button>
         </div>
       </div>
 
       {/* Horizontal Scroll Product Cards */}
-      {products.length === 0 ? (
+      {(isLoading || isBusy) && products.length === 0 ? (
+        <div className="flex items-center gap-3 overflow-x-auto pb-2">
+          {[1, 2, 3, 4].map((i) => (
+            <div
+              key={`live-prod-skeleton-${i}`}
+              className="w-[170px] sm:w-[190px] h-[250px] shrink-0 bg-[#1A2232] border border-white/10 rounded-2xl animate-pulse"
+            />
+          ))}
+        </div>
+      ) : products.length === 0 ? (
         <div className="w-full py-6 px-4 rounded-2xl border border-dashed border-white/15 bg-white/[0.02] flex flex-col sm:flex-row items-center justify-center gap-3 text-center sm:text-left">
           <p className="text-xs text-gray-400">
             No products featured in this live stream yet.
@@ -146,7 +182,10 @@ export default function LiveProductsCarousel({
           )}
         </div>
       ) : (
-        <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-thin scrollbar-thumb-white/10">
+        <div
+          ref={scrollContainerRef}
+          className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-thin scrollbar-thumb-white/10"
+        >
         {products.map((prod) => {
           const roleLower = prod.uploaderRole?.toLowerCase().trim() || "";
           const isHostProduct = roleLower === "host";
@@ -262,7 +301,11 @@ export default function LiveProductsCarousel({
                     onClick={() => onAddToCart && onAddToCart(prod)}
                     className="flex-1 py-1.5 bg-[#0098EA] hover:bg-[#0082c9] active:scale-95 text-white text-xs font-bold rounded-xl transition-all shadow-md flex items-center justify-center gap-1 cursor-pointer"
                   >
-                    <IoCartOutline className="text-sm" /> + Cart
+                    {addedToCartIds.some((id) => String(id).trim() === String(prod.id).trim()) ? (
+                      "Added"
+                    ) : (
+                      <><IoCartOutline className="text-sm" /> Add to Cart</>
+                    )}
                   </button>
                   {/* <button
                     type="button"

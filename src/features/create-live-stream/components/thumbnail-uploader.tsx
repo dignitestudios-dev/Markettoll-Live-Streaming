@@ -1,41 +1,75 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Image as ImageIcon, Upload, X } from "lucide-react";
 import { toast } from "react-toastify";
+import {
+  UNSUPPORTED_THUMBNAIL_FORMAT_MESSAGE,
+  validateThumbnailFile,
+} from "../schemas/create-live-stream.schema";
 
 interface ThumbnailUploaderProps {
   value?: File | string | null;
   onChange: (file: File | null) => void;
   error?: string;
+  onValidationError?: (errorMessage: string | null) => void;
 }
 
 export default function ThumbnailUploader({
   value,
   onChange,
   error,
+  onValidationError,
 }: ThumbnailUploaderProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [objectPreviewUrl, setObjectPreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!(value instanceof File)) {
+      setObjectPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(value);
+    setObjectPreviewUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [value]);
 
   const previewUrl =
     typeof value === "string"
       ? value
       : value instanceof File
-      ? URL.createObjectURL(value)
+      ? objectPreviewUrl
       : null;
+
+  const displayedError = localError || error;
+
+  const processSelectedFile = async (file: File) => {
+    const validation = await validateThumbnailFile(file);
+    if (!validation.valid) {
+      const errMsg = validation.error || UNSUPPORTED_THUMBNAIL_FORMAT_MESSAGE;
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+      onChange(null);
+      setLocalError(errMsg);
+      onValidationError?.(errMsg);
+      toast.error(errMsg, { toastId: "thumbnail-validation-error" });
+      return;
+    }
+
+    setLocalError(null);
+    onValidationError?.(null);
+    onChange(file);
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      if (file.size > 5 * 1024 * 1024) {
-        toast.error("Image size must be 5MB or less");
-        if (fileInputRef.current) {
-          fileInputRef.current.value = "";
-        }
-        return;
-      }
-      onChange(file);
+      void processSelectedFile(file);
     }
   };
 
@@ -53,20 +87,16 @@ export default function ThumbnailUploader({
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      const file = e.dataTransfer.files[0];
-      if (file.type.startsWith("image/")) {
-        if (file.size > 5 * 1024 * 1024) {
-          toast.error("Image size must be 5MB or less");
-          return;
-        }
-        onChange(file);
-      }
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      void processSelectedFile(file);
     }
   };
 
   const handleRemove = (e: React.MouseEvent) => {
     e.stopPropagation();
+    setLocalError(null);
+    onValidationError?.(null);
     onChange(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
@@ -86,7 +116,7 @@ export default function ThumbnailUploader({
             <span className="text-[13px] font-normal text-[#64748B]">(Optional)</span>
           </label>
           <p className="text-[13px] text-[#64748B] mt-0.5">
-            Add a cover image for your live stream.
+            Add a cover image for your live stream (JPG, JPEG, PNG, or WEBP).
           </p>
         </div>
       </div>
@@ -94,7 +124,7 @@ export default function ThumbnailUploader({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/png, image/jpeg, image/webp"
+        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
         onChange={handleFileChange}
         className="hidden"
       />
@@ -110,7 +140,7 @@ export default function ThumbnailUploader({
             ? "border-[#D5E3F5] border-solid bg-[#F4F8FD]"
             : dragActive
             ? "min-h-[190px] sm:min-h-0 border-dashed border-[#0B66E4] bg-[#E8F2FF]"
-            : error
+            : displayedError
             ? "min-h-[190px] sm:min-h-0 border-dashed border-red-400 bg-red-50/30"
             : "min-h-[190px] sm:min-h-0 border-dashed border-[#73AEFA] hover:border-[#2B7BF0] bg-gradient-to-b from-[#F4F9FF] via-[#F6FAFF] to-[#EBF4FF]"
         }`}
@@ -120,6 +150,17 @@ export default function ThumbnailUploader({
             <img
               src={previewUrl}
               alt="Thumbnail preview"
+              onError={() => {
+                onChange(null);
+                if (fileInputRef.current) {
+                  fileInputRef.current.value = "";
+                }
+                setLocalError(UNSUPPORTED_THUMBNAIL_FORMAT_MESSAGE);
+                onValidationError?.(UNSUPPORTED_THUMBNAIL_FORMAT_MESSAGE);
+                toast.error(UNSUPPORTED_THUMBNAIL_FORMAT_MESSAGE, {
+                  toastId: "thumbnail-validation-error",
+                });
+              }}
               className="max-w-full max-h-full w-full h-full object-contain object-center select-none"
             />
             <div className="absolute inset-0 bg-[#0D1E40]/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
@@ -186,17 +227,31 @@ export default function ThumbnailUploader({
               </p>
 
               <span className="mt-2.5 inline-flex items-center px-3.5 py-1 rounded-full bg-[#DCEBFF] text-[#0B57D0] text-[12px] font-semibold">
-                Recommended size: 16:9 (1920 × 1080)
+                JPG, JPEG, PNG, WEBP • 16:9 (Max 5MB)
               </span>
             </div>
           </>
         )}
       </div>
 
-      {error && (
-        <span className="text-xs font-medium text-red-500">
-          {error}
-        </span>
+      {displayedError && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-red-500">
+            {displayedError}
+          </span>
+          {localError && (
+            <button
+              type="button"
+              onClick={() => {
+                setLocalError(null);
+                onValidationError?.(null);
+              }}
+              className="text-xs font-semibold text-gray-500 hover:text-gray-700 underline shrink-0 cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

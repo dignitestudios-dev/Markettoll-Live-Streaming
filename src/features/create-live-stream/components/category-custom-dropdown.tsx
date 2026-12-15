@@ -19,7 +19,7 @@ export default function CategoryCustomDropdown({
   const [searchTerm, setSearchTerm] = useState("");
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  const { data: categories = [], isLoading } = useProductCategoriesQuery();
+  const { data: categories = [], isLoading, isFetching } = useProductCategoriesQuery();
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -131,7 +131,7 @@ export default function CategoryCustomDropdown({
 
           {/* Categories List */}
           <div className="max-h-[220px] overflow-y-auto flex flex-col gap-0.5 pr-0.5">
-            {isLoading ? (
+            {isLoading || (isFetching && categories.length === 0) ? (
               <div className="p-4 text-center text-xs font-medium text-[#64748B] flex items-center justify-center gap-2">
                 <div className="w-4 h-4 border-2 border-[#0078E8] border-t-transparent rounded-full animate-spin" />
                 Loading categories...

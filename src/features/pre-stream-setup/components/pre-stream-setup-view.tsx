@@ -1,12 +1,16 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { IoChevronBack } from "react-icons/io5";
 import { toast } from "react-toastify";
 import VideoPreviewCard from "./video-preview-card";
 import StreamStatusCard from "./stream-status-card";
 import { liveSocketService } from "@/features/live-stream/services/live-socket.service";
+import {
+  checkAndRequestCameraPermission,
+  resolveCameraErrorMessage,
+} from "@/features/live-stream/utils/camera-permission";
 import { isValidLiveProduct } from "@/features/home/api/lives.service";
 import queryClient from "@/lib/query-client";
 
@@ -53,6 +57,8 @@ export default function PreStreamSetupView() {
   const [isMicOn, setIsMicOn] = useState(true);
   const [isCameraOn, setIsCameraOn] = useState(true);
   const [isStarting, setIsStarting] = useState(false);
+  const isTogglingCameraRef = useRef(false);
+  const manualCameraAttemptRef = useRef(false);
 
   const handleToggleMic = () => {
     const nextState = !isMicOn;
@@ -63,13 +69,52 @@ export default function PreStreamSetupView() {
     });
   };
 
-  const handleToggleCamera = () => {
-    const nextState = !isCameraOn;
-    setIsCameraOn(nextState);
-    toast.info(nextState ? "Camera Enabled" : "Camera Disabled", {
-      autoClose: 1500,
-      toastId: "camera-status-toast",
-    });
+  const handleToggleCamera = async () => {
+    if (isTogglingCameraRef.current) return;
+
+    if (isCameraOn) {
+      manualCameraAttemptRef.current = false;
+      setIsCameraOn(false);
+      toast.info("Camera Disabled", {
+        autoClose: 1500,
+        toastId: "camera-status-toast",
+      });
+      return;
+    }
+
+    isTogglingCameraRef.current = true;
+    try {
+      const access = await checkAndRequestCameraPermission();
+      if (!access.granted) {
+        setIsCameraOn(false);
+        toast.error(access.message, {
+          autoClose: 6000,
+          toastId: "camera-permission-error",
+        });
+        return;
+      }
+
+      manualCameraAttemptRef.current = true;
+      setIsCameraOn(true);
+      toast.info("Camera Enabled", {
+        autoClose: 1500,
+        toastId: "camera-status-toast",
+      });
+    } finally {
+      isTogglingCameraRef.current = false;
+    }
+  };
+
+  const handlePreviewCameraError = async (error: unknown) => {
+    setIsCameraOn(false);
+    if (manualCameraAttemptRef.current) {
+      manualCameraAttemptRef.current = false;
+      const message = await resolveCameraErrorMessage(error);
+      toast.error(message, {
+        autoClose: 6000,
+        toastId: "camera-permission-error",
+      });
+    }
   };
 
   const handleGoLive = async () => {
@@ -176,6 +221,7 @@ export default function PreStreamSetupView() {
             onToggleMic={handleToggleMic}
             onToggleCamera={handleToggleCamera}
             posterImage={draftData.thumbnail}
+            onCameraError={handlePreviewCameraError}
           />
 
           {/* Stream Status & Control Box */}

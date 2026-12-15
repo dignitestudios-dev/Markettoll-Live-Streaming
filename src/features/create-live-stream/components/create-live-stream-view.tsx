@@ -10,6 +10,8 @@ import { toast } from "react-toastify";
 import {
   createLiveStreamSchema,
   CreateLiveStreamSchemaType,
+  UNSUPPORTED_THUMBNAIL_FORMAT_MESSAGE,
+  validateThumbnailFile,
 } from "../schemas/create-live-stream.schema";
 import StreamInfoForm from "./stream-info-form";
 import ProductSelectorGrid from "./product-selector-grid";
@@ -19,12 +21,14 @@ import { uploadThumbnailFile, compressImageFile } from "@/features/home/api/live
 export default function CreateLiveStreamView() {
   const router = useRouter();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [thumbnailValidationError, setThumbnailValidationError] = useState<string | null>(null);
 
   const {
     register,
     handleSubmit,
     watch,
     control,
+    setValue,
     formState: { errors },
   } = useForm<CreateLiveStreamSchemaType>({
     resolver: zodResolver(createLiveStreamSchema),
@@ -38,6 +42,13 @@ export default function CreateLiveStreamView() {
   });
 
   const onSubmit = async (data: CreateLiveStreamSchemaType) => {
+    if (thumbnailValidationError) {
+      toast.error(thumbnailValidationError, {
+        toastId: "thumbnail-validation-error",
+      });
+      return;
+    }
+
     try {
       setIsSubmitting(true);
 
@@ -45,6 +56,15 @@ export default function CreateLiveStreamView() {
       if (typeof data.thumbnail === "string" && data.thumbnail) {
         thumbnailUrl = data.thumbnail;
       } else if (data.thumbnail instanceof File) {
+        const validation = await validateThumbnailFile(data.thumbnail);
+        if (!validation.valid) {
+          const errMsg = validation.error || UNSUPPORTED_THUMBNAIL_FORMAT_MESSAGE;
+          setValue("thumbnail", null);
+          setThumbnailValidationError(errMsg);
+          toast.error(errMsg, { toastId: "thumbnail-validation-error" });
+          return;
+        }
+
         // 1. Try Multipart FormData upload via API endpoint
         thumbnailUrl = await uploadThumbnailFile(data.thumbnail);
 
@@ -140,6 +160,7 @@ export default function CreateLiveStreamView() {
             errors={errors}
             watch={watch}
             control={control}
+            onThumbnailValidationError={setThumbnailValidationError}
           />
 
           {/* Select Products Grid */}

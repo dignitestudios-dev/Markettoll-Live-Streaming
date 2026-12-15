@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "react-toastify";
 import HomeHeader from "./home-header";
@@ -10,8 +10,7 @@ import { LiveProduct, LiveStream } from "../types/home.types";
 import { useLivesQuery } from "../api/lives.queries";
 import { extractProductImageUrl, isValidLiveProduct } from "../api/lives.service";
 import { liveSocketService } from "@/features/live-stream/services/live-socket.service";
-import queryClient from "@/lib/query-client";
-import { IoClose } from "react-icons/io5";
+import { IoClose, IoRefreshOutline } from "react-icons/io5";
 import { Eye, VideoOff, Radio } from "lucide-react";
 
 export default function HomeView() {
@@ -28,20 +27,30 @@ export default function HomeView() {
   }, [activeStreamModal?.id, activeStreamModal?.thumbnail, activeStreamModal?.streamerAvatar]);
 
   // Fetch lives via React Query useLivesQuery hook with active category
-  const { data: rawLives, isLoading, refetch } = useLivesQuery(selectedCategory);
+  const {
+    data: rawLives,
+    isLoading,
+    isFetching,
+    refetch,
+  } = useLivesQuery(selectedCategory);
 
-  // Always fetch fresh lives on component mount or category change
+  const isFetchingRef = useRef(isFetching);
   useEffect(() => {
-    refetch();
-    queryClient.invalidateQueries({ queryKey: ["lives", selectedCategory] });
-  }, [refetch, selectedCategory]);
+    isFetchingRef.current = isFetching;
+  }, [isFetching]);
 
-  // Real-time socket updates for created/ended streams
+  const handleRefreshStreams = useCallback(() => {
+    if (isFetchingRef.current) return;
+    void refetch();
+  }, [refetch]);
+
+  // Real-time socket updates for created/ended streams (single guarded refetch, no duplicate calls)
   useEffect(() => {
     liveSocketService.connect();
     const handleLivesUpdated = () => {
-      refetch();
-      queryClient.invalidateQueries({ queryKey: ["lives"] });
+      if (!isFetchingRef.current) {
+        void refetch();
+      }
     };
 
     liveSocketService.on("live:ended", handleLivesUpdated);
@@ -267,26 +276,49 @@ export default function HomeView() {
     router.push(`/live-stream/${liveId}`);
   };
   return (
-    <div className="w-full padding-x py-6 bg-white min-h-screen">
-      <div className="max-w-7xl mx-auto space-y-4">
+    <div className="w-full padding-x py-6 bg-white min-h-[calc(100vh-88px)] flex flex-col">
+      <div className="max-w-7xl w-full mx-auto space-y-4 flex-1 flex flex-col">
         {/* Welcome Header */}
         <HomeHeader />
 
         {/* Category Bar */}
         <CategoryBar
           activeCategory={selectedCategory}
-          onSelectCategory={setSelectedCategory}
+          onSelectCategory={(cat) => {
+            if (cat === selectedCategory) {
+              handleRefreshStreams();
+              return;
+            }
+            setSelectedCategory(cat);
+          }}
+          isRefreshingStreams={isFetching}
         />
 
-        {/* Section Heading */}
-        <div className="pt-4 pb-2">
+        {/* Section Heading & Refresh Indicator */}
+        <div className="pt-4 pb-2 flex items-center justify-between gap-3">
           <h2 className="text-xl sm:text-[28px] font-bold text-[#003DAC] tracking-tight leading-[35px]">
-            Join now and shop exclusive deals
+            Join now and shop exclusive deals 
           </h2>
+
+          <button
+            type="button"
+            onClick={handleRefreshStreams}
+            disabled={isFetching}
+            aria-label="Refresh live streams"
+            title="Refresh live streams"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#F4F8FD] hover:bg-[#E6F0FC] text-[#003DAC] border border-[#DCE8F8] text-xs font-semibold transition-all cursor-pointer active:scale-95 disabled:opacity-65 disabled:cursor-not-allowed shrink-0"
+          >
+            <IoRefreshOutline
+              className={`text-base text-[#0098EA] ${isFetching ? "animate-spin" : ""}`}
+            />
+            <span className="hidden sm:inline">
+              {isFetching ? "Refreshing..." : "Refresh"}
+            </span>
+          </button>
         </div>
 
         {/* Grid of Live Streams from API */}
-        {isLoading ? (
+        {isLoading || (isFetching && streams.length === 0) ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 sm:gap-6 pt-2">
             {[1, 2, 3, 4].map((i) => (
               <div
@@ -296,7 +328,11 @@ export default function HomeView() {
             ))}
           </div>
         ) : streams.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 sm:gap-6 pt-2">
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 sm:gap-6 pt-2 transition-opacity duration-200 ${
+              isFetching ? "opacity-75" : "opacity-100"
+            }`}
+          >
             {streams?.map((stream) => (
               <LiveStreamCard
                 key={stream.id}
@@ -306,8 +342,8 @@ export default function HomeView() {
             ))}
           </div>
         ) : (
-          <div className="flex flex-col items-center justify-center text-center py-16 px-4 rounded-2xl my-4">
-            <div className="w-14 h-14  rounded-full flex items-center justify-center mb-3 text-gray-400">
+          <div className="w-full flex-1 min-h-[300px] flex flex-col items-center justify-center text-center py-12 px-4 rounded-2xl">
+            <div className="w-14 h-14 rounded-full flex items-center justify-center mb-3 text-gray-400">
               <VideoOff className="w-12 h-12 text-[#003DAC]" />
             </div>
             <h2 className="text-gray-700 font-semibold text-lg">

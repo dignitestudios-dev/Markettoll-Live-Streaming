@@ -5,7 +5,7 @@ import { useRouter, useParams } from "next/navigation";
 import { toast } from "react-toastify";
 import { Eye, Share2, UserPlus, LogOut, Mic, MicOff, Video, VideoOff, PackagePlus } from "lucide-react";
 import { HiSignal } from "react-icons/hi2";
-import { useHMSActions, useHMSStore, selectIsConnectedToRoom, selectLocalPeer, selectVideoTrackByPeerID, selectAudioTrackByPeerID, selectPeers, selectAvailableRoleNames } from "@100mslive/react-sdk";
+import { useHMSActions, useHMSStore, selectIsConnectedToRoom, selectLocalPeer, selectVideoTrackByPeerID, selectAudioTrackByPeerID, selectPeers, selectAvailableRoleNames, selectTracksMap } from "@100mslive/react-sdk";
 import LiveVideoGrid, { ParticipantProfileInfo } from "./live-video-grid";
 import LiveProductsCarousel, { LiveProductItem } from "./live-products-carousel";
 import LiveChatPanel from "./live-chat-panel";
@@ -18,6 +18,17 @@ import ShareModal from "./share-modal";
 import ChooseDeliveryModal from "./choose-delivery-modal";
 import { useAuth } from "@/hooks/use-auth";
 import { liveSocketService } from "../services/live-socket.service";
+import {
+  acquireCameraVideoTrack,
+  checkAndRequestCameraPermission,
+  checkAndRequestMicrophonePermission,
+  getCameraPermissionState,
+  getMicrophonePermissionState,
+  isCameraHardwareBusyError,
+  resolveCameraErrorMessage,
+  resolveMicrophoneErrorMessage,
+  subscribeToCameraPermissionChanges,
+} from "../utils/camera-permission";
 import {
   parseReconnectSessionArgs,
   persistReconnectedSessionState,
@@ -76,9 +87,22 @@ export default function LiveStreamPageView() {
   const { user } = useAuth();
   const [showDeliveryModal, setShowDeliveryModal] = useState<boolean>(false);
   const [selectedProduct, setSelectedProduct] = useState<LiveProductItem | null>(null);
+  const [addedToCartIds, setAddedToCartIds] = useState<string[]>([]);
+
+  const markProductAsAdded = (productId: string) => {
+    const normalizedId = String(productId).trim();
+    setAddedToCartIds((ids) =>
+      ids.some((id) => String(id).trim() === normalizedId) ? ids : [...ids, normalizedId],
+    );
+  };
 
   // Fetch lives API data
-  const { data: rawLives, refetch } = useLivesQuery();
+  const {
+    data: rawLives,
+    isLoading: isLivesLoading,
+    isFetching: isLivesFetching,
+    refetch,
+  } = useLivesQuery();
 
   // Determine if current user is Host vs Viewer
   const [isHost, setIsHost] = useState<boolean>(() => {
@@ -503,11 +527,24 @@ export default function LiveStreamPageView() {
   const localPeerVideoTrack = useHMSStore(selectVideoTrackByPeerID(localPeer?.id));
   const localPeerAudioTrack = useHMSStore(selectAudioTrackByPeerID(localPeer?.id));
   const hmsPeers = useHMSStore(selectPeers) || [];
+  const tracksMap = useHMSStore(selectTracksMap) || {};
   const [pendingPromotions, setPendingPromotions] = useState<string[]>([]);
   const hmsPeersRef = useRef(hmsPeers);
   useEffect(() => {
     hmsPeersRef.current = hmsPeers;
   }, [hmsPeers]);
+
+  const localAudioTrackIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    localAudioTrackIdRef.current = localPeerAudioTrack?.id || localPeer?.audioTrack;
+  }, [localPeerAudioTrack?.id, localPeer?.audioTrack]);
+
+  const localVideoTrackIdRef = useRef<string | undefined>(undefined);
+  const localVideoTrackEnabledRef = useRef<boolean>(false);
+  useEffect(() => {
+    localVideoTrackIdRef.current = localPeerVideoTrack?.id || localPeer?.videoTrack;
+    localVideoTrackEnabledRef.current = Boolean(localPeerVideoTrack?.enabled);
+  }, [localPeerVideoTrack?.id, localPeerVideoTrack?.enabled, localPeer?.videoTrack]);
 
   const amIHost = isHost || localPeer?.roleName?.toLowerCase() === "host" || localPeer?.roleName?.toLowerCase() === "broadcaster";
 
@@ -566,15 +603,36 @@ export default function LiveStreamPageView() {
     return isHost;
   });
 
-  // Sync local mic state with HMS track status (e.g. if muted remotely by host)
+  const desiredMicStateRef = useRef<boolean>(isMicOn);
+  const appliedMicStateRef = useRef<boolean>(isMicOn);
+  const micToggleRunningRef = useRef<boolean>(false);
+  const hasUnlockedAudioDeviceRef = useRef<boolean>(false);
+  const knownCohostMuteByUserIdRef = useRef<Map<string, boolean>>(new Map());
+  const prevRemoteAudioEnabledRef = useRef<Record<string, boolean>>({});
+
+  // Sync local mic state with HMS track status when changed externally (e.g. muted remotely by host)
   useEffect(() => {
-    if (localPeerAudioTrack) {
-      setIsMicOn(localPeerAudioTrack.enabled);
+    if (!localPeerAudioTrack) return;
+    if (micToggleRunningRef.current) return;
+
+    const trackEnabled = Boolean(localPeerAudioTrack.enabled);
+    desiredMicStateRef.current = trackEnabled;
+    appliedMicStateRef.current = trackEnabled;
+    setIsMicOn(trackEnabled);
+    if (typeof window !== "undefined" && (amIHost || amICohost)) {
+      const keyPrefix = amIHost ? "host_mic_" : "cohost_mic_";
+      const val = trackEnabled ? "true" : "false";
+      sessionStorage.setItem(`${keyPrefix}${liveId}`, val);
+      if (actualLiveIdRef.current && actualLiveIdRef.current !== liveId) {
+        sessionStorage.setItem(`${keyPrefix}${actualLiveIdRef.current}`, val);
+      }
     }
-  }, [localPeerAudioTrack?.enabled]);
+  }, [localPeerAudioTrack?.enabled, amIHost, amICohost, liveId]);
 
   // Sync local camera state with HMS track status (e.g. if turned off remotely by host)
   useEffect(() => {
+    if (isTogglingCameraRef.current) return;
+    if (fallbackAuxVideoTrackRef.current) return;
     if (localPeerVideoTrack) {
       setIsCameraOn(localPeerVideoTrack.enabled);
     }
@@ -717,13 +775,26 @@ export default function LiveStreamPageView() {
         const existing = updatedMap.get(uId);
         const realName = item?.user?.name || existing?.username || "Co-Host";
         const realAvatar = item?.user?.profileImage || existing?.avatar;
+        const apiMuted =
+          typeof (item as any)?.isMuted === "boolean"
+            ? (item as any).isMuted
+            : typeof (item as any)?.muted === "boolean"
+            ? (item as any).muted
+            : undefined;
+        const knownMuted = knownCohostMuteByUserIdRef.current.get(uId);
+        const initialMuted =
+          typeof knownMuted === "boolean"
+            ? knownMuted
+            : typeof apiMuted === "boolean"
+            ? apiMuted
+            : false;
         if (!existing) {
           changed = true;
           updatedMap.set(uId, {
             userId: uId,
             username: realName,
             role: "cohost",
-            isMuted: false,
+            isMuted: initialMuted,
             avatar: realAvatar,
           });
         } else if (existing.username !== realName || existing.avatar !== realAvatar) {
@@ -770,8 +841,491 @@ export default function LiveStreamPageView() {
   const hasJoinedRef = useRef(false);
   const hmsJoinInProgressRef = useRef(false);
   const hasInitializedCohostMediaRef = useRef(false);
+  const isTogglingCameraRef = useRef(false);
+  const wasCameraDeniedRef = useRef(false);
+  const pendingCameraEnableAfterGrantRef = useRef(false);
+  const fallbackAuxVideoTrackRef = useRef<{
+    trackId: string;
+    nativeTrack: MediaStreamTrack;
+  } | null>(null);
+  const enableLocalCameraRef = useRef<
+    ((options?: { forceReinit?: boolean; silentIfNotGranted?: boolean }) => Promise<void>) | null
+  >(null);
   const isLeaveConfirmedRef = useRef(false);
   const hasPushedHistoryGuardRef = useRef(false);
+
+  const isBlankOrEndedVideoTrack = (trackId?: string): boolean => {
+    if (!trackId) return true;
+    const getNativeTrackById = (hmsActions as unknown as {
+      getNativeTrackById?: (id: string) => MediaStreamTrack | undefined;
+    }).getNativeTrackById;
+    if (typeof getNativeTrackById !== "function") return false;
+    const nativeTrack = getNativeTrackById(trackId);
+    if (!nativeTrack) return true;
+    return (
+      nativeTrack.readyState === "ended" ||
+      "canvas" in nativeTrack ||
+      nativeTrack.label === ""
+    );
+  };
+
+  const cleanupFallbackAuxVideoTrack = async () => {
+    const aux = fallbackAuxVideoTrackRef.current;
+    if (!aux) return;
+    fallbackAuxVideoTrackRef.current = null;
+    try {
+      await hmsActions.removeTrack(aux.trackId);
+    } catch {
+      // ignore if already removed
+    }
+    try {
+      aux.nativeTrack.stop();
+    } catch {
+      // ignore
+    }
+  };
+
+  const disableLocalCamera = async () => {
+    if (!amIHost && !amICohost) return;
+    if (isTogglingCameraRef.current) return;
+
+    pendingCameraEnableAfterGrantRef.current = false;
+    isTogglingCameraRef.current = true;
+    const targetLiveId = actualLiveIdRef.current || actualLiveId;
+    setIsCameraOn(false);
+    persistLocalCameraState(false, amIHost, targetLiveId);
+    try {
+      if (isHMSConnected) {
+        await cleanupFallbackAuxVideoTrack();
+        if (localVideoTrackIdRef.current) {
+          await hmsActions.setLocalVideoEnabled(false);
+        }
+      }
+    } catch (err) {
+      console.warn("Failed to disable local video:", err);
+    } finally {
+      isTogglingCameraRef.current = false;
+    }
+  };
+
+  const enableLocalCamera = async (options?: {
+    forceReinit?: boolean;
+    silentIfNotGranted?: boolean;
+  }) => {
+    if (!amIHost && !amICohost) return;
+    if (isTogglingCameraRef.current) return;
+
+    const targetLiveId = actualLiveIdRef.current || actualLiveId;
+    isTogglingCameraRef.current = true;
+    try {
+      const needsTrackReinit = Boolean(
+        options?.forceReinit ||
+          wasCameraDeniedRef.current ||
+          (isHMSConnected && isBlankOrEndedVideoTrack(localVideoTrackIdRef.current))
+      );
+
+      const access = await checkAndRequestCameraPermission({
+        skipStreamIfAlreadyGranted: isHMSConnected && !needsTrackReinit,
+      });
+
+      if (!access.granted) {
+        wasCameraDeniedRef.current = true;
+        setIsCameraOn(false);
+        persistLocalCameraState(false, amIHost, targetLiveId);
+        if (!options?.silentIfNotGranted) {
+          pendingCameraEnableAfterGrantRef.current = true;
+          toast.error(access.message, {
+            toastId: "camera-permission-error",
+            autoClose: 6000,
+          });
+        }
+        return;
+      }
+
+      pendingCameraEnableAfterGrantRef.current = false;
+      wasCameraDeniedRef.current = false;
+      toast.dismiss("camera-permission-error");
+
+      if (isHMSConnected) {
+        // Allow brief hardware release settle time if a permission-probe stream was just closed
+        if (access.openedProbeStream) {
+          await new Promise((resolve) => setTimeout(resolve, 80));
+        }
+
+        await hmsActions.refreshDevices().catch(() => {});
+
+        // Wait briefly if 100ms is still creating the local video track right after co-host promotion
+        if (!localVideoTrackIdRef.current) {
+          const deadline = Date.now() + 800;
+          while (!localVideoTrackIdRef.current && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        }
+
+        const primaryTrackId = localVideoTrackIdRef.current;
+
+        if (primaryTrackId) {
+          await cleanupFallbackAuxVideoTrack();
+
+          if (access.deviceId) {
+            await hmsActions
+              .setVideoSettings({ deviceId: access.deviceId })
+              .catch(() => {});
+          }
+
+          // If HMS store believes the track is already enabled while the native track is blank/ended
+          // (common after permission was denied and later granted), reset to false so setEnabled(true)
+          // forces HMSLocalVideoTrack.replaceTrackWith() to acquire a live camera track.
+          if (
+            localVideoTrackEnabledRef.current &&
+            isBlankOrEndedVideoTrack(primaryTrackId)
+          ) {
+            await hmsActions.setLocalVideoEnabled(false).catch(() => {});
+          }
+
+          try {
+            await hmsActions.setLocalVideoEnabled(true);
+          } catch (firstEnableErr) {
+            if (
+              access.openedProbeStream &&
+              isCameraHardwareBusyError(firstEnableErr)
+            ) {
+              await new Promise((resolve) => setTimeout(resolve, 180));
+              await hmsActions.setLocalVideoEnabled(true);
+            } else {
+              throw firstEnableErr;
+            }
+          }
+
+          // Verify the underlying native track is actually live (not a leftover blank canvas track)
+          if (isBlankOrEndedVideoTrack(primaryTrackId)) {
+            await hmsActions.setLocalVideoEnabled(false).catch(() => {});
+            await hmsActions.refreshDevices().catch(() => {});
+            if (access.deviceId) {
+              await hmsActions
+                .setVideoSettings({ deviceId: access.deviceId })
+                .catch(() => {});
+            }
+            await hmsActions.setLocalVideoEnabled(true);
+          }
+        } else {
+          // 100ms did not create a primary video track when permission was previously denied;
+          // acquire a live MediaStreamTrack and publish it directly into the existing room session.
+          await cleanupFallbackAuxVideoTrack();
+          const liveTrack = await acquireCameraVideoTrack(access.deviceId);
+          try {
+            await hmsActions.addTrack(liveTrack, "regular");
+            fallbackAuxVideoTrackRef.current = {
+              trackId: liveTrack.id,
+              nativeTrack: liveTrack,
+            };
+          } catch (addTrackErr) {
+            liveTrack.stop();
+            throw addTrackErr;
+          }
+        }
+      }
+
+      setIsCameraOn(true);
+      persistLocalCameraState(true, amIHost, targetLiveId);
+    } catch (err) {
+      console.warn("Failed to enable local video:", err);
+      setIsCameraOn(false);
+      persistLocalCameraState(false, amIHost, targetLiveId);
+      if (!options?.silentIfNotGranted) {
+        const message = await resolveCameraErrorMessage(err);
+        toast.error(message, {
+          toastId: "camera-permission-error",
+          autoClose: 6000,
+        });
+      }
+    } finally {
+      isTogglingCameraRef.current = false;
+    }
+  };
+
+  enableLocalCameraRef.current = enableLocalCamera;
+
+  // Watch browser camera permission changes so co-host/host can grant permission in browser
+  // settings and enable the camera without reloading the page or losing their active role/session.
+  useEffect(() => {
+    if ((!amIHost && !amICohost) || isLiveEnded) return;
+
+    const tryAutoEnableAfterGrant = async () => {
+      if (!pendingCameraEnableAfterGrantRef.current || isTogglingCameraRef.current) {
+        return;
+      }
+      const state = await getCameraPermissionState();
+      if (state === "granted") {
+        toast.dismiss("camera-permission-error");
+        void enableLocalCameraRef.current?.({
+          forceReinit: true,
+          silentIfNotGranted: true,
+        });
+      }
+    };
+
+    const unsubscribe = subscribeToCameraPermissionChanges((state) => {
+      if (state === "denied") {
+        wasCameraDeniedRef.current = true;
+      } else if (state === "granted") {
+        toast.dismiss("camera-permission-error");
+        if (
+          pendingCameraEnableAfterGrantRef.current &&
+          !isTogglingCameraRef.current
+        ) {
+          void enableLocalCameraRef.current?.({
+            forceReinit: true,
+            silentIfNotGranted: true,
+          });
+        }
+      }
+    });
+
+    const handleWindowFocus = () => {
+      void tryAutoEnableAfterGrant();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void tryAutoEnableAfterGrant();
+      }
+    };
+
+    window.addEventListener("focus", handleWindowFocus);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", handleWindowFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [amIHost, amICohost, isLiveEnded]);
+
+  const persistLocalCameraState = (enabled: boolean, asHost: boolean, sessionLiveId?: string) => {
+    if (typeof window === "undefined") return;
+    const value = enabled ? "true" : "false";
+    const keyPrefix = asHost ? "host_camera_" : "cohost_camera_";
+    sessionStorage.setItem(`${keyPrefix}${liveId}`, value);
+    const resolvedId = sessionLiveId || actualLiveIdRef.current;
+    if (resolvedId && resolvedId !== liveId) {
+      sessionStorage.setItem(`${keyPrefix}${resolvedId}`, value);
+    }
+  };
+
+  const persistLocalMicState = (enabled: boolean, asHost: boolean, sessionLiveId?: string) => {
+    if (typeof window === "undefined") return;
+    const value = enabled ? "true" : "false";
+    const keyPrefix = asHost ? "host_mic_" : "cohost_mic_";
+    sessionStorage.setItem(`${keyPrefix}${liveId}`, value);
+    const resolvedId = sessionLiveId || actualLiveIdRef.current;
+    if (resolvedId && resolvedId !== liveId) {
+      sessionStorage.setItem(`${keyPrefix}${resolvedId}`, value);
+    }
+  };
+
+  // Safely apply initial publisher camera/mic after HMS room join so denied permissions
+  // never break the 100ms connection or thumbnail-only streaming.
+  const applyInitialPublisherMedia = async (
+    wantCamera: boolean,
+    wantMic: boolean,
+    asHost: boolean,
+    sessionLiveId?: string
+  ) => {
+    let shouldEnableCamera = wantCamera;
+    if (shouldEnableCamera) {
+      const camPerm = await getCameraPermissionState();
+      if (camPerm === "denied") {
+        shouldEnableCamera = false;
+      }
+    }
+
+    if (shouldEnableCamera) {
+      try {
+        await hmsActions.setLocalVideoEnabled(true);
+        setIsCameraOn(true);
+        persistLocalCameraState(true, asHost, sessionLiveId);
+      } catch (camErr) {
+        console.warn("Initial camera enable skipped (thumbnail-only fallback):", camErr);
+        setIsCameraOn(false);
+        persistLocalCameraState(false, asHost, sessionLiveId);
+        await hmsActions.setLocalVideoEnabled(false).catch(() => {});
+      }
+    } else {
+      setIsCameraOn(false);
+      persistLocalCameraState(false, asHost, sessionLiveId);
+      await hmsActions.setLocalVideoEnabled(false).catch(() => {});
+    }
+
+    let actualMicEnabled = false;
+    let shouldEnableMic = wantMic;
+    if (shouldEnableMic) {
+      const micPerm = await getMicrophonePermissionState();
+      if (micPerm === "denied") {
+        shouldEnableMic = false;
+      }
+    }
+
+    if (shouldEnableMic) {
+      try {
+        if (!hasUnlockedAudioDeviceRef.current) {
+          const micAccess = await checkAndRequestMicrophonePermission({
+            skipStreamIfAlreadyGranted: true,
+          });
+          if (!micAccess.granted) {
+            throw new Error(micAccess.message || "Microphone permission denied");
+          }
+          if (micAccess.openedProbeStream) {
+            await new Promise((resolve) => setTimeout(resolve, 60));
+          }
+          await hmsActions.refreshDevices().catch(() => {});
+          if (micAccess.deviceId) {
+            await hmsActions
+              .setAudioSettings({ deviceId: micAccess.deviceId })
+              .catch(() => {});
+          }
+          hasUnlockedAudioDeviceRef.current = true;
+        }
+        await hmsActions.setLocalAudioEnabled(true);
+        actualMicEnabled = true;
+      } catch (micErr) {
+        console.warn("Initial microphone enable skipped:", micErr);
+        actualMicEnabled = false;
+        await hmsActions.setLocalAudioEnabled(false).catch(() => {});
+      }
+    } else {
+      actualMicEnabled = false;
+      await hmsActions.setLocalAudioEnabled(false).catch(() => {});
+    }
+
+    desiredMicStateRef.current = actualMicEnabled;
+    appliedMicStateRef.current = actualMicEnabled;
+    setIsMicOn(actualMicEnabled);
+    persistLocalMicState(actualMicEnabled, asHost, sessionLiveId);
+
+    const targetLiveSessionId = sessionLiveId || actualLiveIdRef.current || liveId;
+    if (!asHost && targetLiveSessionId) {
+      liveSocketService.selfMute(targetLiveSessionId, !actualMicEnabled).catch(() => {});
+    }
+  };
+
+  // Serialized, coalescing microphone toggle queue so rapid repeated mute/unmute clicks
+  // always apply to the WebRTC audio track and sync to the host in strict chronological order.
+  const handleToggleMic = async () => {
+    if (!amIHost && !amICohost) return;
+
+    const targetLiveId = actualLiveIdRef.current || actualLiveId || liveId;
+    const nextDesired = !desiredMicStateRef.current;
+    desiredMicStateRef.current = nextDesired;
+    setIsMicOn(nextDesired);
+    persistLocalMicState(nextDesired, amIHost, targetLiveId);
+
+    if (amICohost && resolvedLocalIdentity.id) {
+      const selfId = String(resolvedLocalIdentity.id);
+      knownCohostMuteByUserIdRef.current.set(selfId, !nextDesired);
+      setCohosts((prev) =>
+        prev.map((c) =>
+          String(c.userId) === selfId ? { ...c, isMuted: !nextDesired } : c
+        )
+      );
+    }
+
+    if (micToggleRunningRef.current) {
+      return;
+    }
+
+    micToggleRunningRef.current = true;
+    try {
+      while (appliedMicStateRef.current !== desiredMicStateRef.current) {
+        const targetState = desiredMicStateRef.current;
+
+        if (isHMSConnected) {
+          // Wait briefly if 100ms is still creating the local audio track right after co-host promotion
+          if (!localAudioTrackIdRef.current) {
+            const deadline = Date.now() + 1500;
+            while (!localAudioTrackIdRef.current && Date.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+          }
+
+          if (targetState) {
+            const micAccess = await checkAndRequestMicrophonePermission({
+              skipStreamIfAlreadyGranted: true,
+            });
+            if (!micAccess.granted) {
+              desiredMicStateRef.current = false;
+              appliedMicStateRef.current = false;
+              setIsMicOn(false);
+              persistLocalMicState(false, amIHost, targetLiveId);
+              if (amICohost && resolvedLocalIdentity.id) {
+                const selfId = String(resolvedLocalIdentity.id);
+                knownCohostMuteByUserIdRef.current.set(selfId, true);
+                setCohosts((prev) =>
+                  prev.map((c) =>
+                    String(c.userId) === selfId ? { ...c, isMuted: true } : c
+                  )
+                );
+              }
+              toast.error(micAccess.message, {
+                toastId: "mic-permission-error",
+                autoClose: 6000,
+              });
+              await liveSocketService.selfMute(targetLiveId, true).catch(() => {});
+              break;
+            }
+
+            if (micAccess.openedProbeStream) {
+              await new Promise((resolve) => setTimeout(resolve, 60));
+            }
+            if (micAccess.openedProbeStream || !hasUnlockedAudioDeviceRef.current) {
+              await hmsActions.refreshDevices().catch(() => {});
+              if (micAccess.deviceId) {
+                await hmsActions
+                  .setAudioSettings({ deviceId: micAccess.deviceId })
+                  .catch(() => {});
+              }
+              hasUnlockedAudioDeviceRef.current = true;
+            }
+          }
+
+          try {
+            await hmsActions.setLocalAudioEnabled(targetState);
+          } catch (hmsErr) {
+            if (targetState) {
+              console.warn("Failed to enable local audio:", hmsErr);
+              desiredMicStateRef.current = false;
+              appliedMicStateRef.current = false;
+              setIsMicOn(false);
+              persistLocalMicState(false, amIHost, targetLiveId);
+              if (amICohost && resolvedLocalIdentity.id) {
+                const selfId = String(resolvedLocalIdentity.id);
+                knownCohostMuteByUserIdRef.current.set(selfId, true);
+                setCohosts((prev) =>
+                  prev.map((c) =>
+                    String(c.userId) === selfId ? { ...c, isMuted: true } : c
+                  )
+                );
+              }
+              const errMsg = await resolveMicrophoneErrorMessage(hmsErr);
+              toast.error(errMsg, {
+                toastId: "mic-permission-error",
+                autoClose: 6000,
+              });
+              await liveSocketService.selfMute(targetLiveId, true).catch(() => {});
+              break;
+            }
+          }
+        }
+
+        appliedMicStateRef.current = targetState;
+        await liveSocketService.selfMute(targetLiveId, !targetState).catch((err) => {
+          console.warn("Failed to sync mic state over socket:", err);
+        });
+      }
+    } finally {
+      micToggleRunningRef.current = false;
+    }
+  };
 
   // 100ms Live Session Connection & Role Management
   useEffect(() => {
@@ -866,13 +1420,13 @@ export default function LiveStreamPageView() {
 
         if (token && isMounted && !isHMSConnected && !hmsJoinInProgressRef.current) {
           hmsJoinInProgressRef.current = true;
+          let joinedRoom = false;
           try {
             await hmsActions.join({
               userName: resolvedLocalIdentity.name || "Host",
               authToken: token,
             });
-            await hmsActions.setLocalVideoEnabled(isCameraOn);
-            await hmsActions.setLocalAudioEnabled(isMicOn);
+            joinedRoom = true;
           } catch {
             // Cached HMS token may have expired; clear stale token and retry once gracefully
             if (typeof window !== "undefined") {
@@ -888,18 +1442,21 @@ export default function LiveStreamPageView() {
                   userName: resolvedLocalIdentity.name || "Host",
                   authToken: retryToken,
                 });
-                await hmsActions.setLocalVideoEnabled(isCameraOn);
-                await hmsActions.setLocalAudioEnabled(isMicOn);
+                joinedRoom = true;
               } catch (retryErr) {
                 console.warn(
                   "HMS Host Reconnect error:",
                   retryErr instanceof Error ? retryErr.message : "connection failed"
                 );
-                toast.error("Unable to reconnect camera stream. Please check your connection.");
+                toast.error("Unable to reconnect live stream room. Please check your connection.");
               }
             }
           } finally {
             hmsJoinInProgressRef.current = false;
+          }
+
+          if (joinedRoom && isMounted) {
+            await applyInitialPublisherMedia(isCameraOn, isMicOn, true, targetSessionId);
           }
         }
       } else {
@@ -1108,13 +1665,13 @@ export default function LiveStreamPageView() {
 
       if (freshToken && !isHMSConnected && !hmsJoinInProgressRef.current) {
         hmsJoinInProgressRef.current = true;
+        let joinedRoom = false;
         try {
           await hmsActions.join({
             authToken: freshToken,
             userName: resolvedLocalIdentity.name || "Host",
           });
-          await hmsActions.setLocalVideoEnabled(isCameraOn);
-          await hmsActions.setLocalAudioEnabled(isMicOn);
+          joinedRoom = true;
         } catch (e) {
           console.warn(
             "HMS Reconnect rejoin error:",
@@ -1122,6 +1679,10 @@ export default function LiveStreamPageView() {
           );
         } finally {
           hmsJoinInProgressRef.current = false;
+        }
+
+        if (joinedRoom && isMounted) {
+          await applyInitialPublisherMedia(isCameraOn, isMicOn, true, streamLiveId);
         }
       }
     };
@@ -1174,6 +1735,7 @@ export default function LiveStreamPageView() {
 
       if (freshToken && !isHMSConnected && !hmsJoinInProgressRef.current) {
         hmsJoinInProgressRef.current = true;
+        let joinedRoom = false;
         try {
           await hmsActions.join({
             authToken: freshToken,
@@ -1181,9 +1743,19 @@ export default function LiveStreamPageView() {
               resolvedLocalIdentity.name ||
               (isHostRole ? "Host" : isCohostRole ? "Co-Host" : "Viewer"),
           });
+          joinedRoom = true;
+        } catch (e) {
+          console.warn(
+            "HMS Reconnect error:",
+            e instanceof Error ? e.message : "join failed"
+          );
+        } finally {
+          hmsJoinInProgressRef.current = false;
+        }
+
+        if (joinedRoom && isMounted) {
           if (isHostRole) {
-            await hmsActions.setLocalVideoEnabled(isCameraOn);
-            await hmsActions.setLocalAudioEnabled(isMicOn);
+            await applyInitialPublisherMedia(isCameraOn, isMicOn, true, streamLiveId);
           } else if (isCohostRole) {
             const savedCohostCam =
               typeof window !== "undefined" &&
@@ -1192,21 +1764,11 @@ export default function LiveStreamPageView() {
               typeof window !== "undefined"
                 ? sessionStorage.getItem(`cohost_mic_${streamLiveId}`) !== "false"
                 : true;
-            setIsCameraOn(savedCohostCam);
-            setIsMicOn(savedCohostMic);
-            await hmsActions.setLocalVideoEnabled(savedCohostCam);
-            await hmsActions.setLocalAudioEnabled(savedCohostMic);
+            await applyInitialPublisherMedia(savedCohostCam, savedCohostMic, false, streamLiveId);
           } else {
-            await hmsActions.setLocalVideoEnabled(false);
-            await hmsActions.setLocalAudioEnabled(false);
+            await hmsActions.setLocalVideoEnabled(false).catch(() => {});
+            await hmsActions.setLocalAudioEnabled(false).catch(() => {});
           }
-        } catch (e) {
-          console.warn(
-            "HMS Reconnect error:",
-            e instanceof Error ? e.message : "join failed"
-          );
-        } finally {
-          hmsJoinInProgressRef.current = false;
         }
       }
     };
@@ -1278,13 +1840,20 @@ export default function LiveStreamPageView() {
             copy[existingIdx] = { ...existing, username: nextName, avatar: nextAvatar };
             return copy;
           }
+          const initialMuted =
+            knownCohostMuteByUserIdRef.current.get(String(userId)) ??
+            (typeof cohostEntry?.isMuted === "boolean"
+              ? cohostEntry.isMuted
+              : typeof cohostEntry?.muted === "boolean"
+              ? cohostEntry.muted
+              : false);
           return [
             ...prev,
             {
               userId: String(userId),
               username: resolvedName,
               role: "cohost",
-              isMuted: false,
+              isMuted: initialMuted,
               avatar: resolvedAvatar,
             },
           ];
@@ -1353,23 +1922,84 @@ export default function LiveStreamPageView() {
       }
     };
 
-    const handleCohostMuted = (data: any) => {
-      const userId = data?.data?.userId;
-      if (userId) {
-        setCohosts((prev) =>
-          prev.map((c) => (c.userId === userId ? { ...c, isMuted: true } : c))
-        );
+    const applyIncomingMuteUpdate = (rawPayload: any, defaultMuted: boolean) => {
+      const unwrapped = Array.isArray(rawPayload)
+        ? typeof rawPayload[0] === "string"
+          ? rawPayload[1]
+          : rawPayload[0]
+        : rawPayload;
+      const resData = unwrapped?.data || unwrapped;
+      if (!resData) return;
+
+      const entry = resData?.coHost || resData?.participant || resData;
+      const rawUserId =
+        (typeof resData === "string" ? resData : undefined) ||
+        entry?.userId ||
+        entry?.user?._id ||
+        entry?.user?.id ||
+        resData?.userId ||
+        resData?.user?._id ||
+        resData?.user?.id ||
+        unwrapped?.userId ||
+        (!resData?.live && !resData?.title ? entry?._id : undefined);
+
+      if (!rawUserId) return;
+      const targetUserId = String(rawUserId);
+
+      const explicitMute =
+        typeof resData?.mute === "boolean"
+          ? resData.mute
+          : typeof resData?.isMuted === "boolean"
+          ? resData.isMuted
+          : typeof resData?.muted === "boolean"
+          ? resData.muted
+          : typeof entry?.isMuted === "boolean"
+          ? entry.isMuted
+          : typeof entry?.muted === "boolean"
+          ? entry.muted
+          : typeof unwrapped?.mute === "boolean"
+          ? unwrapped.mute
+          : typeof unwrapped?.isMuted === "boolean"
+          ? unwrapped.isMuted
+          : defaultMuted;
+
+      knownCohostMuteByUserIdRef.current.set(targetUserId, explicitMute);
+
+      setCohosts((prev) => {
+        let updated = false;
+        const next = prev.map((c) => {
+          if (String(c.userId) === targetUserId) {
+            if (c.isMuted !== explicitMute) {
+              updated = true;
+              return { ...c, isMuted: explicitMute };
+            }
+          }
+          return c;
+        });
+        return updated ? next : prev;
+      });
+
+      // If this client is the targeted co-host (e.g. muted remotely by host), sync local mic state
+      const myUserId = String(
+        resolvedLocalIdentity.id || localPeer?.customerUserId || ""
+      );
+      if (
+        myUserId &&
+        myUserId === targetUserId &&
+        !amIHost &&
+        !micToggleRunningRef.current &&
+        explicitMute
+      ) {
+        desiredMicStateRef.current = false;
+        appliedMicStateRef.current = false;
+        setIsMicOn(false);
+        persistLocalMicState(false, false, actualLiveIdRef.current || liveId);
+        hmsActions.setLocalAudioEnabled(false).catch(() => {});
       }
     };
 
-    const handleCohostUnmuted = (data: any) => {
-      const userId = data?.data?.userId;
-      if (userId) {
-        setCohosts((prev) =>
-          prev.map((c) => (c.userId === userId ? { ...c, isMuted: false } : c))
-        );
-      }
-    };
+    const handleCohostMuted = (data: any) => applyIncomingMuteUpdate(data, true);
+    const handleCohostUnmuted = (data: any) => applyIncomingMuteUpdate(data, false);
 
     const getProductId = (p: any): string => {
       return resolveProductId(p);
@@ -1498,6 +2128,11 @@ export default function LiveStreamPageView() {
     liveSocketService.on("live:participant-left", handleCohostRemoved);
     liveSocketService.on("live:cohost-muted", handleCohostMuted);
     liveSocketService.on("live:cohost-unmuted", handleCohostUnmuted);
+    liveSocketService.on("live:self-muted", handleCohostMuted);
+    liveSocketService.on("live:self-unmuted", handleCohostUnmuted);
+    liveSocketService.on("live:self-mute", handleCohostMuted);
+    liveSocketService.on("live:participant-muted", handleCohostMuted);
+    liveSocketService.on("live:participant-unmuted", handleCohostUnmuted);
     liveSocketService.on("live:products-added", handleProductAdded);
     liveSocketService.on("live:products-updated", handleProductAdded);
     liveSocketService.on("live:product-added", handleProductAdded);
@@ -1525,6 +2160,11 @@ export default function LiveStreamPageView() {
       liveSocketService.off("live:participant-left", handleCohostRemoved);
       liveSocketService.off("live:cohost-muted", handleCohostMuted);
       liveSocketService.off("live:cohost-unmuted", handleCohostUnmuted);
+      liveSocketService.off("live:self-muted", handleCohostMuted);
+      liveSocketService.off("live:self-unmuted", handleCohostUnmuted);
+      liveSocketService.off("live:self-mute", handleCohostMuted);
+      liveSocketService.off("live:participant-muted", handleCohostMuted);
+      liveSocketService.off("live:participant-unmuted", handleCohostUnmuted);
       liveSocketService.off("live:products-added", handleProductAdded);
       liveSocketService.off("live:products-updated", handleProductAdded);
       liveSocketService.off("live:product-added", handleProductAdded);
@@ -1647,42 +2287,100 @@ export default function LiveStreamPageView() {
     return () => clearInterval(timer);
   }, [hmsPeers, cohosts, amIHost, liveId]);
 
+  // Sync remote co-host 100ms WebRTC audio track mute/unmute transitions into cohosts state in real time
+  useEffect(() => {
+    if (!isHMSConnected || hmsPeers.length === 0) return;
+
+    const prevAudioStates = prevRemoteAudioEnabledRef.current;
+    const activeTrackKeys = new Set<string>();
+    const muteUpdates = new Map<string, boolean>();
+
+    hmsPeers.forEach((peer) => {
+      if (peer.isLocal) return;
+      const role = (peer.roleName || "").trim().toLowerCase();
+      const isPeerCohost =
+        role === "co-host" || role === "cohost" || role === "co_host";
+      const peerUserId = String(peer.customerUserId || peer.id || "").trim();
+      if (!peerUserId) return;
+      if (
+        !isPeerCohost &&
+        !cohosts.some((c) => String(c.userId) === peerUserId)
+      ) {
+        return;
+      }
+
+      if (!peer.audioTrack) return;
+      const track = (tracksMap as Record<string, any>)[peer.audioTrack];
+      if (!track || typeof track.enabled !== "boolean") return;
+
+      const trackKey = `${peer.id}:${peer.audioTrack}`;
+      activeTrackKeys.add(trackKey);
+
+      if (prevAudioStates[trackKey] !== track.enabled) {
+        prevAudioStates[trackKey] = track.enabled;
+        muteUpdates.set(peerUserId, !track.enabled);
+      }
+    });
+
+    Object.keys(prevAudioStates).forEach((key) => {
+      if (!activeTrackKeys.has(key)) {
+        delete prevAudioStates[key];
+      }
+    });
+
+    if (muteUpdates.size > 0) {
+      muteUpdates.forEach((isMuted, uid) => {
+        knownCohostMuteByUserIdRef.current.set(uid, isMuted);
+      });
+
+      setCohosts((prev) => {
+        let changed = false;
+        const next = prev.map((c) => {
+          const nextMuted = muteUpdates.get(String(c.userId));
+          if (typeof nextMuted === "boolean" && c.isMuted !== nextMuted) {
+            changed = true;
+            return { ...c, isMuted: nextMuted };
+          }
+          return c;
+        });
+        return changed ? next : prev;
+      });
+    }
+  }, [isHMSConnected, hmsPeers, tracksMap, cohosts]);
+
   // Observer for local peer role change inside the 100ms room
   useEffect(() => {
     if (!localPeer?.roleName) return;
 
     const currentRole = localPeer.roleName.toLowerCase();
     const isCohostRole = currentRole === "co-host" || currentRole === "cohost" || currentRole === "co_host";
+    const hasLocalAudioTrackReady = Boolean(
+      localPeerAudioTrack?.id || localPeer?.audioTrack
+    );
 
     if (isCohostRole) {
       setIsCohost(true);
-      if (!hasInitializedCohostMediaRef.current) {
+      // Wait until 100ms has created the co-host's local audio track before enabling media
+      // so setLocalAudioEnabled is never dropped as a silent no-op during role promotion
+      if (!hasInitializedCohostMediaRef.current && hasLocalAudioTrackReady) {
         hasInitializedCohostMediaRef.current = true;
         const initCohostMedia = async () => {
-          try {
-            // Default camera OFF when co-host first joins; preserve only if explicitly turned ON in this session
-            const targetId = actualLiveIdRef.current || liveId;
-            const savedCam =
-              typeof window !== "undefined" &&
-              (sessionStorage.getItem(`cohost_camera_${targetId}`) === "true" ||
-                sessionStorage.getItem(`cohost_camera_${liveId}`) === "true");
-            const savedMic =
-              typeof window !== "undefined"
-                ? sessionStorage.getItem(`cohost_mic_${targetId}`) !== "false" &&
-                  sessionStorage.getItem(`cohost_mic_${liveId}`) !== "false"
-                : true;
+          // Default camera OFF when co-host first joins; preserve only if explicitly turned ON in this session
+          const targetId = actualLiveIdRef.current || liveId;
+          const savedCam =
+            typeof window !== "undefined" &&
+            (sessionStorage.getItem(`cohost_camera_${targetId}`) === "true" ||
+              sessionStorage.getItem(`cohost_camera_${liveId}`) === "true");
+          const savedMic =
+            typeof window !== "undefined"
+              ? sessionStorage.getItem(`cohost_mic_${targetId}`) !== "false" &&
+                sessionStorage.getItem(`cohost_mic_${liveId}`) !== "false"
+              : true;
 
-            setIsCameraOn(savedCam);
-            setIsMicOn(savedMic);
-
-            await hmsActions.setLocalVideoEnabled(savedCam);
-            await hmsActions.setLocalAudioEnabled(savedMic);
-          } catch (error) {
-            console.error("[100ms Role Observer] Failed to initialize co-host media:", error);
-          }
+          await applyInitialPublisherMedia(savedCam, savedMic, false, targetId);
         };
 
-        initCohostMedia();
+        void initCohostMedia();
       }
     } else if (currentRole === viewerRoleName.toLowerCase()) {
       hasInitializedCohostMediaRef.current = false;
@@ -1698,9 +2396,13 @@ export default function LiveStreamPageView() {
             sessionStorage.removeItem(`cohost_mic_${targetId}`);
           }
 
+          pendingCameraEnableAfterGrantRef.current = false;
+          desiredMicStateRef.current = false;
+          appliedMicStateRef.current = false;
           setIsCameraOn(false);
           setIsMicOn(false);
 
+          await cleanupFallbackAuxVideoTrack();
           await hmsActions.setLocalVideoEnabled(false);
           await hmsActions.setLocalAudioEnabled(false);
         } catch (error) {
@@ -1708,9 +2410,9 @@ export default function LiveStreamPageView() {
         }
       };
 
-      disableMedia();
+      void disableMedia();
     }
-  }, [localPeer?.roleName, hmsActions, viewerRoleName, liveId]);
+  }, [localPeer?.roleName, localPeer?.audioTrack, localPeerAudioTrack?.id, hmsActions, viewerRoleName, liveId]);
 
   const handleConfirmEndLive = async () => {
     try {
@@ -1782,14 +2484,25 @@ export default function LiveStreamPageView() {
       const res = await axiosInstance.post(`/users/cart-product/${productId}`, {
         fulfillmentMethod: method,
       });
+      markProductAsAdded(productId);
       const successMessage = res.data?.message || `Added "${selectedProduct.title}" to cart!`;
-      toast.success(successMessage);
+      toast.success(successMessage, {
+        icon: () => <span aria-hidden="true">✓</span>,
+      });
     } catch (error: any) {
       console.error("Add to cart error:", error);
       const errorMsg =
         error?.response?.data?.message ||
         error?.message ||
         "Failed to add product to cart.";
+      const responseDetails = JSON.stringify(error?.response?.data ?? error);
+      if (/already added to cart|already in cart/i.test(`${errorMsg} ${responseDetails}`)) {
+        markProductAsAdded(productId);
+        toast.success("Product already added to cart.", {
+          icon: () => <span aria-hidden="true">✓</span>,
+        });
+        return;
+      }
       toast.error(errorMsg);
     } finally {
       setShowDeliveryModal(false);
@@ -1993,7 +2706,7 @@ export default function LiveStreamPageView() {
             {/* Main Video Stream */}
             <div className="flex-1 overflow-hidden">
               <LiveVideoGrid
-                liveId={liveId}
+                liveId={actualLiveId || liveId}
                 isHost={amIHost}
                 isCohost={amICohost}
                 hostUserId={hostUserId}
@@ -2008,46 +2721,23 @@ export default function LiveStreamPageView() {
                 isLiveEnded={isLiveEnded}
                 posterImage={streamThumbnail}
                 thumbnailUrl={streamThumbnail}
-                onToggleMic={async () => {
-                  if (amIHost || amICohost) {
-                    const nextState = !isMicOn;
-                    setIsMicOn(nextState);
-                    if (typeof window !== "undefined") {
-                      const storageKey = amIHost ? `host_mic_${liveId}` : `cohost_mic_${liveId}`;
-                      sessionStorage.setItem(storageKey, nextState ? "true" : "false");
-                      if (!amIHost && actualLiveId) {
-                        sessionStorage.setItem(`cohost_mic_${actualLiveId}`, nextState ? "true" : "false");
-                      }
-                    }
-                    try {
-                      if (isHMSConnected) {
-                        await hmsActions.setLocalAudioEnabled(nextState);
-                      }
-                      liveSocketService.selfMute(liveId, !nextState);
-                    } catch (err) {
-                      console.warn("Failed to toggle local audio:", err);
-                    }
+                onToggleMic={handleToggleMic}
+                onToggleCamera={async () => {
+                  if (!amIHost && !amICohost) return;
+                  if (isCameraOn) {
+                    await disableLocalCamera();
+                  } else {
+                    await enableLocalCamera();
                   }
                 }}
-                onToggleCamera={async () => {
-                  if (amIHost || amICohost) {
-                    const nextState = !isCameraOn;
-                    setIsCameraOn(nextState);
-                    if (typeof window !== "undefined") {
-                      const storageKey = amIHost ? `host_camera_${liveId}` : `cohost_camera_${liveId}`;
-                      sessionStorage.setItem(storageKey, nextState ? "true" : "false");
-                      if (!amIHost && actualLiveId) {
-                        sessionStorage.setItem(`cohost_camera_${actualLiveId}`, nextState ? "true" : "false");
-                      }
-                    }
-                    try {
-                      if (isHMSConnected) {
-                        await hmsActions.setLocalVideoEnabled(nextState);
-                      }
-                    } catch (err) {
-                      console.warn("Failed to toggle local video:", err);
-                    }
-                  }
+                onCameraError={async (err) => {
+                  setIsCameraOn(false);
+                  persistLocalCameraState(false, amIHost, actualLiveId);
+                  const message = await resolveCameraErrorMessage(err);
+                  toast.error(message, {
+                    toastId: "camera-permission-error",
+                    autoClose: 6000,
+                  });
                 }}
               />
             </div>
@@ -2065,9 +2755,12 @@ export default function LiveStreamPageView() {
           <LiveProductsCarousel
             products={activeLiveProducts}
             onAddToCart={handleAddToCart}
+            addedToCartIds={addedToCartIds}
+            isLoading={isLivesLoading}
+            isRefreshing={isLivesFetching}
             onRefresh={async () => {
+              if (isLivesFetching) return;
               hasRealtimeProductMutationRef.current = false;
-              setSocketProducts([]);
               await refetch();
             }}
             showAddToCart={!isHost && !amICohost}
@@ -2082,7 +2775,7 @@ export default function LiveStreamPageView() {
         <CohostModal
           isOpen={isCohostModalOpen}
           onClose={() => setIsCohostModalOpen(false)}
-          liveId={liveId}
+          liveId={actualLiveId || liveId}
           cohosts={cohosts}
           onUpdateCohosts={setCohosts}
         />

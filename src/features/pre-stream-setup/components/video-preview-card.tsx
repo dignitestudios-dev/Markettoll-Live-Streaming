@@ -10,6 +10,7 @@ interface VideoPreviewCardProps {
   onToggleMic: () => void;
   onToggleCamera: () => void;
   posterImage?: string;
+  onCameraError?: (error: unknown) => void;
 }
 
 export default function VideoPreviewCard({
@@ -18,6 +19,7 @@ export default function VideoPreviewCard({
   onToggleMic,
   onToggleCamera,
   posterImage,
+  onCameraError,
 }: VideoPreviewCardProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -51,10 +53,21 @@ export default function VideoPreviewCard({
       }
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: isMicOn,
-        });
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+          });
+        } catch (firstError: any) {
+          if (
+            firstError?.name === "OverconstrainedError" ||
+            firstError?.name === "ConstraintNotSatisfiedError"
+          ) {
+            stream = await navigator.mediaDevices.getUserMedia({ video: true });
+          } else {
+            throw firstError;
+          }
+        }
 
         if (isMounted) {
           mediaStreamRef.current = stream;
@@ -62,11 +75,14 @@ export default function VideoPreviewCard({
             videoRef.current.srcObject = stream;
           }
           setStreamActive(true);
+        } else {
+          stream.getTracks().forEach((track) => track.stop());
         }
       } catch (error) {
         console.warn("Camera access fallback to presenter preview:", error);
         if (isMounted) {
           setStreamActive(false);
+          onCameraError?.(error);
         }
       }
     }

@@ -17,6 +17,7 @@ import {
   selectTracksMap,
   selectVideoTrackByPeerID,
   selectAudioTrackByPeerID,
+  selectAuxiliaryTracksByPeerID,
   useVideo,
   HMSPeer,
 } from "@100mslive/react-sdk";
@@ -43,6 +44,7 @@ interface LiveVideoGridProps {
   cohosts?: CohostParticipant[];
   onToggleMic: () => void;
   onToggleCamera?: () => void;
+  onCameraError?: (error: unknown) => void;
   isLiveEnded?: boolean;
   posterImage?: string;
   thumbnailUrl?: string;
@@ -146,7 +148,17 @@ function CohostVideoTile({
 
   // Subscribe strictly to THIS peer's video & audio tracks by peerId
   const peerVideoTrack = useHMSStore(selectVideoTrackByPeerID(tile.peerId));
+  const peerAuxiliaryTracks = useHMSStore(selectAuxiliaryTracksByPeerID(tile.peerId));
   const peerAudioTrack = useHMSStore(selectAudioTrackByPeerID(tile.peerId));
+
+  const fallbackAuxVideoTrack = useMemo(
+    () =>
+      (peerAuxiliaryTracks || []).find(
+        (t) => t && t.type === "video" && t.source === "regular"
+      ),
+    [peerAuxiliaryTracks]
+  );
+  const effectiveVideoTrack = peerVideoTrack || fallbackAuxVideoTrack;
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -156,17 +168,20 @@ function CohostVideoTile({
     isCohost && (tile.isLocal || (localPeerId && tile.peerId === localPeerId))
   );
 
-  const resolvedTrackId = peerVideoTrack?.id || tile.fallbackTrackId;
+  const resolvedTrackId = effectiveVideoTrack?.id || tile.fallbackTrackId;
   const showVideo = Boolean(
     resolvedTrackId &&
       (isLocalCard
-        ? isCameraOn && peerVideoTrack?.enabled !== false
-        : Boolean(peerVideoTrack && peerVideoTrack.enabled !== false))
+        ? isCameraOn && effectiveVideoTrack?.enabled !== false
+        : Boolean(effectiveVideoTrack && effectiveVideoTrack.enabled !== false))
   );
 
-  const isRemoteMuted = peerAudioTrack
-    ? !peerAudioTrack.enabled
-    : Boolean(tile.isMutedFromSocket);
+  const isRemoteMuted =
+    typeof tile.isMutedFromSocket === "boolean"
+      ? tile.isMutedFromSocket
+      : peerAudioTrack
+      ? !peerAudioTrack.enabled
+      : false;
 
   const initialLetter = (tile.username || "G").trim().charAt(0).toUpperCase() || "G";
 
@@ -229,9 +244,6 @@ function CohostVideoTile({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                if (liveId) {
-                  liveSocketService.selfMute(liveId, isMicOn);
-                }
                 onToggleMic();
               }}
               className={`p-1 sm:p-1.5 rounded-full backdrop-blur-md transition-colors cursor-pointer text-white shadow-md ${
@@ -280,6 +292,7 @@ export default function LiveVideoGrid({
   cohosts = [],
   onToggleMic,
   onToggleCamera,
+  onCameraError,
   isLiveEnded = false,
   posterImage,
   thumbnailUrl,
@@ -554,29 +567,13 @@ export default function LiveVideoGrid({
   // isPublisher: host OR cohost — these roles can publish media
   const isPublisher = isHost || isCohost;
 
-  // Sync initial mic state with 100ms room actions on connection for Host AND Co-host
+  // Ensure non-publisher viewers never publish audio/video on connection
   useEffect(() => {
-    if (isConnected) {
-      if (isPublisher) {
-        hmsActions.setLocalAudioEnabled(isMicOn).catch(() => {});
-      } else {
-        hmsActions.setLocalAudioEnabled(false).catch(() => {});
-      }
+    if (isConnected && !isPublisher) {
+      hmsActions.setLocalAudioEnabled(false).catch(() => {});
+      hmsActions.setLocalVideoEnabled(false).catch(() => {});
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isConnected, isPublisher, hmsActions]);
-
-  // Sync initial camera state with 100ms room actions on connection
-  useEffect(() => {
-    if (isConnected) {
-      if (isHost) {
-        hmsActions.setLocalVideoEnabled(isCameraOn).catch(() => {});
-      } else if (!isCohost) {
-        hmsActions.setLocalVideoEnabled(false).catch(() => {});
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isConnected, isHost, isCohost, hmsActions]);
 
   // Fallback WebRTC mediaStream setup when 100ms room is disconnected or offline (Host only)
   useEffect(() => {
@@ -598,10 +595,21 @@ export default function LiveVideoGrid({
       }
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: isMicOn,
-        });
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+          });
+        } catch (firstError: any) {
+          if (
+            firstError?.name === "OverconstrainedError" ||
+            firstError?.name === "ConstraintNotSatisfiedError"
+          ) {
+            stream = await navigator.mediaDevices.getUserMedia({ video: true });
+          } else {
+            throw firstError;
+          }
+        }
 
         if (isMounted) {
           mediaStreamRef.current = stream;
@@ -614,7 +622,10 @@ export default function LiveVideoGrid({
         }
       } catch (error) {
         console.warn("Camera stream fallback to presenter thumbnail:", error);
-        if (isMounted) setStreamActive(false);
+        if (isMounted) {
+          setStreamActive(false);
+          onCameraError?.(error);
+        }
       }
     }
 
@@ -708,9 +719,6 @@ export default function LiveVideoGrid({
           <button
             type="button"
             onClick={() => {
-              if (liveId) {
-                liveSocketService.selfMute(liveId, isMicOn);
-              }
               onToggleMic();
             }}
             className={`p-2 rounded-xl backdrop-blur-md transition-colors cursor-pointer text-white shadow-lg ${

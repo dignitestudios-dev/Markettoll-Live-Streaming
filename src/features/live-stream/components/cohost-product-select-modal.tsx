@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useEffect, useRef, useCallback, useDeferredValue } from "react";
-import { IoClose, IoSearchOutline, IoCheckmark } from "react-icons/io5";
+import { IoClose, IoSearchOutline, IoCheckmark, IoRefreshOutline } from "react-icons/io5";
 import { FaStar } from "react-icons/fa";
 import { toast } from "react-toastify";
 import { useAuth } from "@/hooks/use-auth";
@@ -44,7 +44,7 @@ export default function CohostProductSelectModal({
   const loadingBatchLockRef = useRef<boolean>(false);
   const batchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const { data: apiProducts, isLoading } = useSellerProductsQuery(userId);
+  const { data: apiProducts, isLoading, isFetching, refetch } = useSellerProductsQuery(userId);
 
   const existingProductIdSet = useMemo(
     () => new Set(existingProductIds.map((id) => String(id))),
@@ -279,6 +279,23 @@ export default function CohostProductSelectModal({
           </div>
 
           <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                if (!isFetching) {
+                  void refetch();
+                }
+              }}
+              disabled={isFetching}
+              title="Refresh products"
+              aria-label="Refresh products"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-gray-100 border border-gray-200 text-xs font-semibold text-gray-600 transition-all cursor-pointer active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              <IoRefreshOutline
+                className={`text-sm text-[#0098EA] ${isFetching ? "animate-spin" : ""}`}
+              />
+              {isFetching && !isLoading && <span>Refreshing...</span>}
+            </button>
             <span className="text-xs font-semibold text-[#0098EA]">
               {selectedProductIds.length > 0
                 ? `${selectedProductIds.length} Selected`
@@ -302,7 +319,7 @@ export default function CohostProductSelectModal({
           onScroll={handleGridScroll}
           className="flex-1 overflow-y-auto px-6 py-4 min-h-[220px]"
         >
-          {isLoading ? (
+          {isLoading || (isFetching && displayProducts.length === 0) ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
               {Array.from({ length: 6 }).map((_, idx) => (
                 <div

@@ -10,12 +10,13 @@ import { useProductsQuery } from "@/features/products/api/products.queries";
  */
 export function useProductList(defaultLimit = 6) {
   const [limit, setLimit] = useState(defaultLimit);
-  const { data, isLoading, isError, refetch } = useProductsQuery(limit);
+  const { data, isLoading, isFetching, isError, refetch } = useProductsQuery(limit);
 
   return {
     products: data?.products ?? [],
     total: data?.total ?? 0,
     isLoading,
+    isFetching,
     isError,
     limit,
     setLimit,

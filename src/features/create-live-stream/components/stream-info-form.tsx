@@ -12,6 +12,7 @@ interface StreamInfoFormProps {
   errors: FieldErrors<CreateLiveStreamSchemaType>;
   watch: UseFormWatch<CreateLiveStreamSchemaType>;
   control: Control<CreateLiveStreamSchemaType>;
+  onThumbnailValidationError?: (errorMessage: string | null) => void;
 }
 
 export default function StreamInfoForm({
@@ -19,6 +20,7 @@ export default function StreamInfoForm({
   errors,
   watch,
   control,
+  onThumbnailValidationError,
 }: StreamInfoFormProps) {
   const titleValue = watch("title") || "";
   const descriptionValue = watch("description") || "";
@@ -151,6 +153,7 @@ export default function StreamInfoForm({
               value={field.value}
               onChange={(file) => field.onChange(file)}
               error={errors.thumbnail?.message as string | undefined}
+              onValidationError={onThumbnailValidationError}
             />
           )}
         />

@@ -45,9 +45,11 @@ interface ParticipantRowProps {
   profileImage: string;
   isCohost: boolean;
   isInvited: boolean;
+  isMutedFromSocket?: boolean;
   liveId: string;
   onInvite: () => void;
   onRemove: () => void;
+  onMutedByHost?: (userId: string) => void;
 }
 
 function ParticipantRow({
@@ -56,45 +58,52 @@ function ParticipantRow({
   profileImage,
   isCohost,
   isInvited,
+  isMutedFromSocket,
   liveId,
   onInvite,
   onRemove,
+  onMutedByHost,
 }: ParticipantRowProps) {
   const hmsActions = useHMSActions();
   const hmsPeers = useHMSStore(selectPeers) || [];
 
-  // Find latest active 100ms peer for this participant (handles reconnections where stale peer has not timed out yet)
+  // Find latest active 100ms peer for this participant (iterating from newest peer backwards to avoid stale ghost peers)
   const matchingPeers = hmsPeers.filter(
     (p) => String(p.customerUserId) === String(uId) || String(p.id) === String(uId)
   );
   const peer =
-    matchingPeers.find((p) => Boolean(p.videoTrack || p.audioTrack)) ||
+    [...matchingPeers].reverse().find((p) => Boolean(p.videoTrack || p.audioTrack)) ||
     matchingPeers[matchingPeers.length - 1];
 
   // Retrieve track objects using selectors
   const audioTrack = useHMSStore(selectAudioTrackByPeerID(peer?.id));
   const videoTrack = useHMSStore(selectVideoTrackByPeerID(peer?.id));
 
-  // Determine muted/enabled states.
-  const isMicEnabled = audioTrack ? audioTrack.enabled : true;
+  // Determine muted/enabled states (unified real-time state from socket + WebRTC track edge sync)
+  const isMicEnabled =
+    typeof isMutedFromSocket === "boolean"
+      ? !isMutedFromSocket
+      : audioTrack
+      ? audioTrack.enabled
+      : true;
   const isVideoEnabled = videoTrack ? videoTrack.enabled : true;
 
   const handleToggleMute = async () => {
-    if (audioTrack) {
-      if (!audioTrack.enabled) {
-        toast.info("Only the co-host can unmute themselves.");
-        return; 
-      }
-      try {
+    if (!isMicEnabled) {
+      toast.info("Only the co-host can unmute themselves.");
+      return;
+    }
+
+    try {
+      if (audioTrack && audioTrack.enabled) {
         await hmsActions.setRemoteTrackEnabled(audioTrack.id, false);
-        await liveSocketService.muteCohost(liveId, uId, true);
-        toast.info(`Muted ${uName}.`);
-      } catch (err) {
-        console.error("Failed to mute remote audio:", err);
-        toast.error("Failed to mute co-host.");
       }
-    } else {
-      toast.warn("Guest is not actively connected to the audio room yet.");
+      await liveSocketService.muteCohost(liveId, uId, true);
+      onMutedByHost?.(uId);
+      toast.info(`Muted ${uName}.`);
+    } catch (err) {
+      console.error("Failed to mute remote audio:", err);
+      toast.error("Failed to mute co-host.");
     }
   };
 
@@ -179,15 +188,13 @@ function ParticipantRow({
             <button
               type="button"
               onClick={handleToggleMute}
-              disabled={!audioTrack || !isMicEnabled}
+              disabled={!isMicEnabled}
               title={isMicEnabled ? "Mute Guest" : "Guest is Muted"}
               className={`
                 flex h-[24px] w-[24px] items-center justify-center rounded-full border transition-all
                 ${
-                  !audioTrack
-                    ? "border-gray-100 text-gray-300 cursor-not-allowed bg-gray-50"
-                    : isMicEnabled
-                    ? "border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-gray-700"
+                  isMicEnabled
+                    ? "border-gray-200 text-gray-500 hover:bg-gray-50 hover:text-gray-700 cursor-pointer"
                     : "border-red-100 bg-red-50 text-red-400 cursor-not-allowed"
                 }
               `}
@@ -499,7 +506,11 @@ export default function CohostModal({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => refetch()}
+                onClick={() => {
+                  if (!isFetching) {
+                    void refetch();
+                  }
+                }}
                 disabled={isFetching}
                 title="Refresh viewers list"
                 aria-label="Refresh viewers"
@@ -637,7 +648,11 @@ export default function CohostModal({
               </p>
               <button
                 type="button"
-                onClick={() => refetch()}
+                onClick={() => {
+                  if (!isFetching) {
+                    void refetch();
+                  }
+                }}
                 disabled={isFetching}
                 className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-[#f0f9fc] px-3.5 py-1.5 text-xs font-semibold text-[#08a9cf] hover:bg-[#e0f4fa] transition active:scale-95 cursor-pointer disabled:opacity-50"
               >
@@ -659,11 +674,21 @@ export default function CohostModal({
                   item.user?.profileImage ||
                   "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80";
 
+                const matchedCohostEntry = cohosts.find(
+                  (c) => String(c.userId) === String(uId)
+                );
                 const isCohost =
-                  isCohostRole(item.role) ||
-                  cohosts.some((c) => String(c.userId) === String(uId));
+                  isCohostRole(item.role) || Boolean(matchedCohostEntry);
                 const isInvited =
                   invitedUserIds.has(uId) || isCohost;
+                const resolvedMutedState =
+                  typeof matchedCohostEntry?.isMuted === "boolean"
+                    ? matchedCohostEntry.isMuted
+                    : typeof item?.isMuted === "boolean"
+                    ? item.isMuted
+                    : typeof item?.muted === "boolean"
+                    ? item.muted
+                    : undefined;
 
                 return (
                   <ParticipantRow
@@ -673,8 +698,18 @@ export default function CohostModal({
                     profileImage={uAvatar}
                     isCohost={isCohost}
                     isInvited={isInvited}
+                    isMutedFromSocket={resolvedMutedState}
                     liveId={liveId}
                     onInvite={() => handleInviteUser(uId, uName)}
+                    onMutedByHost={(mutedId) => {
+                      onUpdateCohosts(
+                        cohosts.map((c) =>
+                          String(c.userId) === String(mutedId)
+                            ? { ...c, isMuted: true }
+                            : c
+                        )
+                      );
+                    }}
                     onRemove={async () => {
                       try {
                         const res = await liveSocketService.kickCohost(liveId, uId);
