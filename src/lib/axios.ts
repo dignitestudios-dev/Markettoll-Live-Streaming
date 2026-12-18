@@ -1,5 +1,6 @@
 import axios from "axios";
 import Cookies from "js-cookie";
+import { toast } from "react-toastify";
 import { BASE_URL } from "@/api/api";
 
 const axiosInstance = axios.create({
@@ -45,7 +46,12 @@ axiosInstance.interceptors.response.use(
       document.cookie = "auth-token=; path=/; max-age=0";
 
       if (window.location.pathname !== "/auth/login" && window.location.pathname !== "/login") {
+        sessionStorage.setItem("session_expired", "true");
         window.location.href = "/auth/login";
+      } else {
+        toast.error("Session expired. Please log in again.", {
+          toastId: "session-expired",
+        });
       }
     }
 

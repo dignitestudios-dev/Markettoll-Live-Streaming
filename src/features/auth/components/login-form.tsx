@@ -1,13 +1,23 @@
 "use client";
 
-import React from "react";
+import React, { useEffect } from "react";
 import Link from "next/link";
+import { toast } from "react-toastify";
 import { LuEye, LuEyeOff } from "react-icons/lu";
 import { useLogin } from "@/features/auth/hooks/use-login";
 import SocialLogin from "./social-login";
 import ButtonLoader from "@/components/ui/button-loader";
 
 export default function LoginForm() {
+  useEffect(() => {
+    if (sessionStorage.getItem("session_expired")) {
+      sessionStorage.removeItem("session_expired");
+      toast.error("Session expired. Please log in again.", {
+        toastId: "session-expired",
+      });
+    }
+  }, []);
+
   const {
     form,
     onSubmit,
