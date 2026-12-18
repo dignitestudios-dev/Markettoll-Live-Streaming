@@ -36,6 +36,19 @@ axiosInstance.interceptors.request.use((config) => {
 axiosInstance.interceptors.response.use(
   (response) => response,
   (error) => {
+    if (error.response?.status === 401 && typeof window !== "undefined") {
+      localStorage.removeItem("auth-token");
+      localStorage.removeItem("auth-user");
+      localStorage.removeItem("user");
+      Cookies.remove("user");
+      Cookies.remove("auth-token");
+      document.cookie = "auth-token=; path=/; max-age=0";
+
+      if (window.location.pathname !== "/auth/login" && window.location.pathname !== "/login") {
+        window.location.href = "/auth/login";
+      }
+    }
+
     const message = error.response?.data?.message ?? error.message;
     return Promise.reject(new Error(message));
   }

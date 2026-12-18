@@ -1,3 +1,4 @@
+import Cookies from "js-cookie";
 import axiosInstance from "@/lib/axios";
 
 export interface APILiveHost {
@@ -196,7 +197,23 @@ export function compressImageFile(file: File, maxWidth = 1920, quality = 0.92): 
   });
 }
 
+export function hasAuthToken(): boolean {
+  if (typeof window === "undefined") return false;
+  if (Cookies.get("auth-token") || localStorage.getItem("auth-token")) {
+    return true;
+  }
+  try {
+    const userStr = localStorage.getItem("user") || localStorage.getItem("auth-user");
+    return Boolean(userStr && JSON.parse(userStr)?.token);
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchLiveStreamsAPI(category?: string): Promise<APILiveItem[]> {
+  if (!hasAuthToken()) {
+    return [];
+  }
   try {
     const params: Record<string, any> = {};
     if (category && category !== "All" && category.trim() !== "") {

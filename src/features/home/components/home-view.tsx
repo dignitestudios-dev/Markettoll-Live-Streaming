@@ -8,13 +8,16 @@ import CategoryBar from "./category-bar";
 import LiveStreamCard from "./live-stream-card";
 import { LiveProduct, LiveStream } from "../types/home.types";
 import { useLivesQuery } from "../api/lives.queries";
-import { extractProductImageUrl, isValidLiveProduct } from "../api/lives.service";
+import { useAuth } from "@/hooks/use-auth";
+import { extractProductImageUrl, hasAuthToken, isValidLiveProduct } from "../api/lives.service";
 import { liveSocketService } from "@/features/live-stream/services/live-socket.service";
 import { IoClose, IoRefreshOutline } from "react-icons/io5";
 import { Eye, VideoOff, Radio } from "lucide-react";
 
 export default function HomeView() {
   const router = useRouter();
+  const { isAuthenticated, user, accessToken } = useAuth();
+  const isLoggedIn = Boolean(isAuthenticated || user || accessToken || hasAuthToken());
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   const [activeStreamModal, setActiveStreamModal] = useState<LiveStream | null>(null);
   const [joiningId, setJoiningId] = useState<string | null>(null);
@@ -40,12 +43,13 @@ export default function HomeView() {
   }, [isFetching]);
 
   const handleRefreshStreams = useCallback(() => {
-    if (isFetchingRef.current) return;
+    if (!isLoggedIn || isFetchingRef.current) return;
     void refetch();
-  }, [refetch]);
+  }, [isLoggedIn, refetch]);
 
   // Real-time socket updates for created/ended streams (single guarded refetch, no duplicate calls)
   useEffect(() => {
+    if (!isLoggedIn) return;
     liveSocketService.connect();
     const handleLivesUpdated = () => {
       if (!isFetchingRef.current) {
@@ -60,7 +64,7 @@ export default function HomeView() {
       liveSocketService.off("live:ended", handleLivesUpdated);
       liveSocketService.off("live:created", handleLivesUpdated);
     };
-  }, [refetch]);
+  }, [isLoggedIn, refetch]);
 
   const streams: LiveStream[] = useMemo(() => {
     if (Array.isArray(rawLives)) {
